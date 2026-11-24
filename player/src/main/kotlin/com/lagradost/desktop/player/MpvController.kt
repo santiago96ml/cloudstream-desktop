@@ -90,6 +90,12 @@ class MpvController(
     private var pendingResumeMs: Long = 0L
 
     @Volatile
+    private var seekHoldTargetMs: Long = -1L
+
+    @Volatile
+    private var seekHoldUntilMs: Long = 0L
+
+    @Volatile
     private var isLoadingFile: Boolean = false
 
     @Volatile
@@ -170,6 +176,8 @@ class MpvController(
         val resumeMs = startPositionMs.coerceAtLeast(0L)
         withMpv { mpv, ptr ->
             pendingResumeMs = resumeMs
+            seekHoldTargetMs = -1L
+            seekHoldUntilMs = 0L
             isLoadingFile = true
             eofNotified = false
             _state.update {
@@ -224,6 +232,8 @@ class MpvController(
             if (isLoadingFile) {
                 pendingResumeMs = clampedMs
             }
+            seekHoldTargetMs = clampedMs
+            seekHoldUntilMs = System.currentTimeMillis() + 650L
             val sec = clampedMs / 1000.0
             mpv.mpv_command_async(ptr, 2L, arrayOf("seek", "%.2f".format(Locale.US, sec), "absolute", null))
             _state.update { prev ->
@@ -235,10 +245,13 @@ class MpvController(
 
     fun seekRelative(deltaSeconds: Int) {
         withMpv { mpv, ptr ->
+            val prevState = _state.value
+            val raw = prevState.positionMs + deltaSeconds * 1000L
+            val target = if (prevState.durationMs > 0L) raw.coerceIn(0L, prevState.durationMs) else raw.coerceAtLeast(0L)
+            seekHoldTargetMs = target
+            seekHoldUntilMs = System.currentTimeMillis() + 650L
             mpv.mpv_command_async(ptr, 3L, arrayOf("seek", deltaSeconds.toString(), "relative", null))
             _state.update { prev ->
-                val raw = prev.positionMs + deltaSeconds * 1000L
-                val target = if (prev.durationMs > 0L) raw.coerceIn(0L, prev.durationMs) else raw.coerceAtLeast(0L)
                 prev.copy(positionMs = target)
             }
         }
@@ -438,10 +451,19 @@ class MpvController(
 
             _state.update { prev ->
                 val computedPosMs = (posSec * 1000.0).toLong().coerceAtLeast(0L)
-                val finalPosMs = if (posSec == 0.0 && (pendingResumeMs > 1000L || seeking)) {
-                    prev.positionMs
-                } else {
-                    computedPosMs
+                val holdTarget = seekHoldTargetMs
+                val holdActive = holdTarget >= 0L && System.currentTimeMillis() < seekHoldUntilMs
+                val finalPosMs = when {
+                    holdTarget >= 0L && kotlin.math.abs(computedPosMs - holdTarget) <= 1_000L -> {
+                        seekHoldTargetMs = -1L
+                        computedPosMs
+                    }
+                    holdActive -> holdTarget
+                    posSec == 0.0 && (pendingResumeMs > 1000L || seeking) -> prev.positionMs
+                    else -> {
+                        seekHoldTargetMs = -1L
+                        computedPosMs
+                    }
                 }
                 prev.copy(
                     isPlaying = !paused && !idle,

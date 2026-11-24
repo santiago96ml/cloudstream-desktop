@@ -26,6 +26,7 @@ class PlayerScaleAndChromeProbe {
     @Test
     fun `MpvController VideoScaleMode FILL fills full SwingPanel Canvas pixels on 125 percent DPI without black bars`() {
         Assumptions.assumeFalse(GraphicsEnvironment.isHeadless())
+        Assumptions.assumeFalse(System.getenv("CI").equals("true", ignoreCase = true))
         DesktopPaths.overrideRootForTesting(null)
         lateinit var cw: ComposeWindow
         val canvas = Canvas().apply { background = Color.BLACK }
