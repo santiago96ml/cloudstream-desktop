@@ -1,0 +1,17 @@
+build/
+*/build/
+.gradle/
+.kotlin/
+.idea/
+*.iml
+runtime/*
+!runtime/.gitkeep
+data/
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.cs3
+*.7z
+*.zip
+*.dll
+local.properties
+hs_err_pid*.log
