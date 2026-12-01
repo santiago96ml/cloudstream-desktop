@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -61,6 +60,7 @@ import com.lagradost.desktop.app.state.ScreenRoute
 import com.lagradost.desktop.app.state.canonicalizeEpisodes
 import com.lagradost.desktop.app.theme.LocalCloudStreamColors
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
+import com.lagradost.desktop.app.ui.components.DesktopHorizontalCarousel
 import com.lagradost.desktop.app.ui.components.PosterCard
 import com.lagradost.desktop.app.ui.components.formatTimeMs
 import java.awt.Toolkit
@@ -306,9 +306,12 @@ fun DetailsScreen(
                 // Season selector
                 if (seasons.size > 1) {
                     item(key = "seasons") {
-                        LazyRow(
+                        DesktopHorizontalCarousel(
                             contentPadding = PaddingValues(horizontal = 24.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalSpacing = 8.dp,
+                            showArrows = true,
+                            showScrollbar = false,
+                            scrollStepPx = 360f,
                         ) {
                             items(seasons) { s ->
                                 FilterChip(
@@ -389,9 +392,12 @@ fun DetailsScreen(
                         }
 
                         if (rangeChunks.isNotEmpty() && episodeFilterText.isBlank()) {
-                            LazyRow(
+                            DesktopHorizontalCarousel(
                                 contentPadding = PaddingValues(horizontal = 24.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalSpacing = 8.dp,
+                                showArrows = true,
+                                showScrollbar = false,
+                                scrollStepPx = 360f,
                             ) {
                                 item(key = "range_all") {
                                     FilterChip(
@@ -531,9 +537,9 @@ fun DetailsScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 24.dp),
                             )
-                            LazyRow(
+                            DesktopHorizontalCarousel(
                                 contentPadding = PaddingValues(horizontal = 24.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalSpacing = 12.dp,
                             ) {
                                 itemsIndexed(recs, key = { rIdx, r -> "rec_${rIdx}_${r.url}" }) { _, r ->
                                     PosterCard(item = r, onClick = { state.openDetails(r) })

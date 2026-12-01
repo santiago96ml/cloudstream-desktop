@@ -220,6 +220,10 @@ fun main(args: Array<String>) {
                                     appState.cancelLinkLoader()
                                     true
                                 }
+                                appState.activeSourceResolver != null -> {
+                                    appState.closeSourceResolver()
+                                    true
+                                }
                                 appState.backStack.size > 1 -> {
                                     appState.navigateBack()
                                     true

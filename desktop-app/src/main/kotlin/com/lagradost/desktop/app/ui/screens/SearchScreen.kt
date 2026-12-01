@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +50,7 @@ import com.lagradost.desktop.app.qaTag
 import com.lagradost.desktop.app.state.DesktopAppState
 import com.lagradost.desktop.app.theme.LocalCloudStreamColors
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
+import com.lagradost.desktop.app.ui.components.DesktopHorizontalCarousel
 import com.lagradost.desktop.app.ui.components.PosterCard
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -289,9 +289,9 @@ fun SearchScreen(state: DesktopAppState) {
                             )
                             Text("(${filteredItems.size})", color = cs.onSurfaceVariant, fontSize = 13.sp)
                         }
-                        LazyRow(
+                        DesktopHorizontalCarousel(
                             contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalSpacing = 12.dp,
                         ) {
                             itemsIndexed(filteredItems, key = { itemIdx, it -> "r_${groupIdx}_${itemIdx}_${it.url}" }) { itemIdx, item ->
                                 PosterCard(
