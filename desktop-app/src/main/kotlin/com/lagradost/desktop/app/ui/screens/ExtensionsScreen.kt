@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -30,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +50,8 @@ import com.lagradost.desktop.app.state.DesktopAppState
 import com.lagradost.desktop.app.theme.LocalCloudStreamColors
 import com.lagradost.desktop.app.ui.components.AddRepoDialog
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
+import com.lagradost.desktop.app.ui.components.DesktopVerticalScrollbar
+import com.lagradost.desktop.app.ui.components.ProviderHealthBadge
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -58,6 +62,10 @@ fun ExtensionsScreen(state: DesktopAppState) {
     var showAddRepo by remember { mutableStateOf(false) }
     var searchFilter by remember { mutableStateOf("") }
     var expandedRepoUrl by remember { mutableStateOf<String?>(state.storedRepos.firstOrNull()?.url) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(Unit) {
+        state.refreshProviderHealth()
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(cs.background).padding(20.dp)) {
         // Header + Top Actions
@@ -132,11 +140,13 @@ fun ExtensionsScreen(state: DesktopAppState) {
         )
         Spacer(Modifier.height(14.dp))
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             // Section 1: Stored Repositories & Catalog
             item(key = "repos_header") {
                 Row(
@@ -291,6 +301,7 @@ fun ExtensionsScreen(state: DesktopAppState) {
                 searchFilter.isBlank() || it.name.contains(searchFilter, true) || it.internalName.contains(searchFilter, true)
             }
             items(filteredInstalled, key = { "inst_${it.internalName}" }) { rec ->
+                val health = state.providerHealth[rec.name] ?: state.providerHealth[rec.internalName]
                 Surface(
                     color = cs.surfaceContainer,
                     shape = RoundedCornerShape(10.dp),
@@ -303,7 +314,18 @@ fun ExtensionsScreen(state: DesktopAppState) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(rec.name, color = cs.onBackground, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(rec.name, color = cs.onBackground, fontWeight = FontWeight.SemiBold)
+                                if (health != null) {
+                                    ProviderHealthBadge(
+                                        statusLabel = health.statusLabel,
+                                        latencyMs = health.lastLatencyMs ?: health.avgLatencyMs,
+                                    )
+                                }
+                            }
                             Text(
                                 "${rec.internalName} • v${rec.version} • ${rec.language?.uppercase() ?: "MULTI"}",
                                 color = cs.onSurfaceVariant,
@@ -320,6 +342,11 @@ fun ExtensionsScreen(state: DesktopAppState) {
                     }
                 }
             }
+            }
+            DesktopVerticalScrollbar(
+                listState = listState,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
         }
     }
 

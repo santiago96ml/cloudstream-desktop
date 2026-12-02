@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -30,6 +31,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -38,10 +40,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +72,11 @@ import com.lagradost.desktop.app.catalog.AniListFormat
 import com.lagradost.desktop.app.catalog.AniListGenreOption
 import com.lagradost.desktop.app.catalog.AniListSort
 import com.lagradost.desktop.app.catalog.AniListStatus
+import com.lagradost.desktop.app.catalog.CINEMETA_GENRE_OPTIONS
+import com.lagradost.desktop.app.catalog.CinemetaCatalogFilter
+import com.lagradost.desktop.app.catalog.CinemetaItem
+import com.lagradost.desktop.app.catalog.CinemetaMediaType
+import com.lagradost.desktop.app.catalog.CinemetaSort
 import com.lagradost.desktop.app.catalog.JK_CATEGORY_OPTIONS
 import com.lagradost.desktop.app.catalog.JK_DEMOGRAPHY_OPTIONS
 import com.lagradost.desktop.app.catalog.JK_GENRE_OPTIONS
@@ -85,10 +98,13 @@ import com.lagradost.desktop.app.ui.components.AnimeSourceResolverDialog
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
 import com.lagradost.desktop.app.ui.components.ContinueWatchingCard
 import com.lagradost.desktop.app.ui.components.DesktopHorizontalCarousel
+import com.lagradost.desktop.app.ui.components.DesktopVerticalScrollbar
 import com.lagradost.desktop.app.ui.components.DiscoveryPosterCard
 import com.lagradost.desktop.app.ui.components.FilterDropdownChip
 import com.lagradost.desktop.app.ui.components.PosterCard
 import com.lagradost.desktop.app.ui.components.ProviderPickerDialog
+import com.lagradost.desktop.app.ui.components.ScrollToTopFab
+import com.lagradost.desktop.app.ui.components.ShimmerPosterGrid
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -155,6 +171,12 @@ fun HomeScreen(state: DesktopAppState) {
         }
     }
 
+    val filteredCinemetaItems = remember(state.cinemetaItems, quickFilter) {
+        if (quickFilter.isEmpty()) state.cinemetaItems else {
+            state.cinemetaItems.filter { it.name.contains(quickFilter, ignoreCase = true) }
+        }
+    }
+
     val generalGridItems = remember(filteredGeneralSections) {
         interleaveCatalogItems(filteredGeneralSections)
     }
@@ -165,18 +187,24 @@ fun HomeScreen(state: DesktopAppState) {
 
     val isSingleProviderMode = !state.isGeneralCatalogSelected &&
         !state.isAniListCatalogSelected &&
-        !state.isJkDirectorySelected
+        !state.isJkDirectorySelected &&
+        !state.isCinemetaCatalogSelected
 
     val heroSourceItems = if (state.isGeneralCatalogSelected) generalGridItems else singleGridItems
     val heroCandidates = remember(heroSourceItems) { heroSourceItems.take(8) }
     val currentHero = heroCandidates.getOrNull(state.heroIndex.coerceIn(0, (heroCandidates.size - 1).coerceAtLeast(0)))
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex >= 2 } }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(cs.background)) {
         val gridCols = ((maxWidth - 40.dp) / 162.dp).toInt().coerceIn(2, 10)
 
         val showOnboarding = state.registeredProviders.isEmpty() &&
             !state.isAniListCatalogSelected &&
-            !state.isJkDirectorySelected
+            !state.isJkDirectorySelected &&
+            !state.isCinemetaCatalogSelected
 
         if (showOnboarding) {
             Column(
@@ -207,158 +235,218 @@ fun HomeScreen(state: DesktopAppState) {
                     OutlinedButton(onClick = { state.selectJkDirectoryCatalog() }) {
                         Text("Directorio JKAnime", color = cs.primary)
                     }
+                    OutlinedButton(onClick = { state.selectCinemetaCatalog() }) {
+                        Text("Cine & Series", color = cs.primary)
+                    }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 14.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+            LaunchedEffect(
+                listState,
+                state.selectedProviderName,
+                state.aniListHasNext,
+                state.aniListLoading,
+                state.aniListLoadingMore,
+                state.jkHasNext,
+                state.jkLoading,
+                state.jkLoadingMore,
+                state.cinemetaHasNext,
+                state.cinemetaLoading,
+                state.cinemetaLoadingMore,
+                state.generalHasNext,
+                state.generalLoading,
+                state.generalLoadingMore,
+                state.homeHasNext,
+                state.homeLoading,
+                state.homeLoadingMore,
             ) {
-                // Unified Catalog Toolbar: Mode tabs + Quick filter + View toggle + Mode-specific filters
-                item(key = "catalog_toolbar") {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = state.isGeneralCatalogSelected,
-                                onClick = { state.selectGeneralCatalog() },
-                                leadingIcon = {
-                                    Icon(CloudStreamIcons.Public, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("General", fontWeight = FontWeight.SemiBold) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = cs.primary,
-                                    selectedLabelColor = Color.White,
-                                    selectedLeadingIconColor = Color.White,
-                                ),
-                            )
-
-                            FilterChip(
-                                selected = state.isAniListCatalogSelected,
-                                onClick = { state.selectAniListCatalog() },
-                                leadingIcon = {
-                                    Icon(CloudStreamIcons.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("Descubrir Anime", fontWeight = FontWeight.SemiBold) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = cs.primary,
-                                    selectedLabelColor = Color.White,
-                                    selectedLeadingIconColor = Color.White,
-                                ),
-                            )
-
-                            FilterChip(
-                                selected = state.isJkDirectorySelected,
-                                onClick = { state.selectJkDirectoryCatalog() },
-                                leadingIcon = {
-                                    Icon(CloudStreamIcons.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("Directorio JKAnime", fontWeight = FontWeight.SemiBold) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = cs.primary,
-                                    selectedLabelColor = Color.White,
-                                    selectedLeadingIconColor = Color.White,
-                                ),
-                            )
-
-                            Surface(
-                                color = if (isSingleProviderMode) cs.primary.copy(alpha = 0.22f) else cs.surfaceVariant,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSingleProviderMode) cs.primary else Color.White.copy(alpha = 0.14f),
-                                ),
-                                modifier = Modifier.clickable { showPicker = true },
-                            ) {
-                                Text(
-                                    text = if (isSingleProviderMode) {
-                                        "${state.selectedProviderName ?: "Emisor"} ▾"
-                                    } else {
-                                        "Emisor ▾"
-                                    },
-                                    color = cs.onBackground,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
-                            }
-
-                            OutlinedTextField(
-                                value = state.catalogQuickFilter,
-                                onValueChange = { state.catalogQuickFilter = it },
-                                placeholder = {
-                                    Text(
-                                        if (state.isAniListCatalogSelected) "Filtrar o buscar en AniList (Enter)..." else "Filtrar títulos...",
-                                        fontSize = 13.sp,
-                                    )
-                                },
-                                leadingIcon = { Icon(CloudStreamIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                trailingIcon = {
-                                    if (state.catalogQuickFilter.isNotEmpty()) {
-                                        IconButton(onClick = {
-                                            state.catalogQuickFilter = ""
-                                            if (state.isAniListCatalogSelected && state.aniListFilter.search.isNotEmpty()) {
-                                                state.updateAniListFilter(state.aniListFilter.copy(search = ""))
-                                            }
-                                        }) {
-                                            Icon(CloudStreamIcons.Close, contentDescription = "Limpiar filtro", modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = {
-                                    if (state.isAniListCatalogSelected) {
-                                        state.updateAniListFilter(state.aniListFilter.copy(search = state.catalogQuickFilter.trim()))
-                                    }
-                                }),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f),
-                            )
-
-                            if (state.isGeneralCatalogSelected || isSingleProviderMode) {
-                                FilterChip(
-                                    selected = state.catalogViewMode == CatalogViewMode.GRID,
-                                    onClick = { state.updateCatalogViewMode(CatalogViewMode.GRID) },
-                                    leadingIcon = {
-                                        Icon(CloudStreamIcons.GridView, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    },
-                                    label = { Text("Grilla") },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = cs.primary,
-                                        selectedLabelColor = Color.White,
-                                        selectedLeadingIconColor = Color.White,
-                                    ),
-                                )
-                                FilterChip(
-                                    selected = state.catalogViewMode == CatalogViewMode.CAROUSEL,
-                                    onClick = { state.updateCatalogViewMode(CatalogViewMode.CAROUSEL) },
-                                    leadingIcon = {
-                                        Icon(CloudStreamIcons.ViewCarousel, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    },
-                                    label = { Text("Carrusel") },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = cs.primary,
-                                        selectedLabelColor = Color.White,
-                                        selectedLeadingIconColor = Color.White,
-                                    ),
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { state.loadHomeForSelectedProvider(state.selectedMainPageIndex.takeIf { it > 0 }) },
-                                modifier = Modifier.clip(CircleShape).background(cs.surfaceVariant).size(38.dp),
-                            ) {
-                                Icon(CloudStreamIcons.Refresh, contentDescription = "Recargar catálogo", tint = cs.onBackground, modifier = Modifier.size(18.dp))
-                            }
+                snapshotFlow {
+                    val info = listState.layoutInfo
+                    val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    lastVisible to info.totalItemsCount
+                }.distinctUntilChanged().collect { (lastVisible, total) ->
+                    if (total > 2 && lastVisible >= total - 3) {
+                        val canLoadMore = when {
+                            state.isAniListCatalogSelected -> state.aniListHasNext && !state.aniListLoading && !state.aniListLoadingMore
+                            state.isJkDirectorySelected -> state.jkHasNext && !state.jkLoading && !state.jkLoadingMore
+                            state.isCinemetaCatalogSelected -> state.cinemetaHasNext && !state.cinemetaLoading && !state.cinemetaLoadingMore
+                            state.isGeneralCatalogSelected -> state.generalHasNext && !state.generalLoading && !state.generalLoadingMore
+                            else -> state.homeHasNext && !state.homeLoading && !state.homeLoadingMore
                         }
+                        if (canLoadMore) state.loadMoreHomePage()
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Sticky Catalog Toolbar: Mode tabs + Quick filter + View toggle + Mode-specific filters
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(cs.background)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = state.isGeneralCatalogSelected,
+                            onClick = { state.selectGeneralCatalog() },
+                            leadingIcon = {
+                                Icon(CloudStreamIcons.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("General", fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primary,
+                                selectedLabelColor = Color.White,
+                                selectedLeadingIconColor = Color.White,
+                            ),
+                        )
+
+                        FilterChip(
+                            selected = state.isAniListCatalogSelected,
+                            onClick = { state.selectAniListCatalog() },
+                            leadingIcon = {
+                                Icon(CloudStreamIcons.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Descubrir Anime", fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primary,
+                                selectedLabelColor = Color.White,
+                                selectedLeadingIconColor = Color.White,
+                            ),
+                        )
+
+                        FilterChip(
+                            selected = state.isJkDirectorySelected,
+                            onClick = { state.selectJkDirectoryCatalog() },
+                            leadingIcon = {
+                                Icon(CloudStreamIcons.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Directorio JKAnime", fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primary,
+                                selectedLabelColor = Color.White,
+                                selectedLeadingIconColor = Color.White,
+                            ),
+                        )
+
+                        FilterChip(
+                            selected = state.isCinemetaCatalogSelected,
+                            onClick = { state.selectCinemetaCatalog() },
+                            leadingIcon = {
+                                Icon(CloudStreamIcons.Movie, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Cine & Series", fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primary,
+                                selectedLabelColor = Color.White,
+                                selectedLeadingIconColor = Color.White,
+                            ),
+                        )
+
+                        Surface(
+                            color = if (isSingleProviderMode) cs.primary.copy(alpha = 0.22f) else cs.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSingleProviderMode) cs.primary else Color.White.copy(alpha = 0.14f),
+                            ),
+                            modifier = Modifier.clickable { showPicker = true },
+                        ) {
+                            Text(
+                                text = if (isSingleProviderMode) {
+                                    "${state.selectedProviderName ?: "Emisor"} ▾"
+                                } else {
+                                    "Emisor ▾"
+                                },
+                                color = cs.onBackground,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = state.catalogQuickFilter,
+                            onValueChange = { state.catalogQuickFilter = it },
+                            placeholder = {
+                                Text(
+                                    when {
+                                        state.isAniListCatalogSelected -> "Filtrar o buscar en AniList (Enter)..."
+                                        state.isCinemetaCatalogSelected -> "Filtrar o buscar en Cine/Series (Enter)..."
+                                        else -> "Filtrar títulos..."
+                                    },
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            leadingIcon = { Icon(CloudStreamIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            trailingIcon = {
+                                if (state.catalogQuickFilter.isNotEmpty()) {
+                                    IconButton(onClick = {
+                                        state.catalogQuickFilter = ""
+                                        if (state.isAniListCatalogSelected && state.aniListFilter.search.isNotEmpty()) {
+                                            state.updateAniListFilter(state.aniListFilter.copy(search = ""))
+                                        } else if (state.isCinemetaCatalogSelected && state.cinemetaFilter.search.isNotEmpty()) {
+                                            state.updateCinemetaFilter(state.cinemetaFilter.copy(search = ""))
+                                        }
+                                    }) {
+                                        Icon(CloudStreamIcons.Close, contentDescription = "Limpiar filtro", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                if (state.isAniListCatalogSelected) {
+                                    state.updateAniListFilter(state.aniListFilter.copy(search = state.catalogQuickFilter.trim()))
+                                } else if (state.isCinemetaCatalogSelected) {
+                                    state.updateCinemetaFilter(state.cinemetaFilter.copy(search = state.catalogQuickFilter.trim()))
+                                }
+                            }),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        if (state.isGeneralCatalogSelected || isSingleProviderMode) {
+                            FilterChip(
+                                selected = state.catalogViewMode == CatalogViewMode.GRID,
+                                onClick = { state.updateCatalogViewMode(CatalogViewMode.GRID) },
+                                leadingIcon = {
+                                    Icon(CloudStreamIcons.GridView, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Grilla") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = cs.primary,
+                                    selectedLabelColor = Color.White,
+                                    selectedLeadingIconColor = Color.White,
+                                ),
+                            )
+                            FilterChip(
+                                selected = state.catalogViewMode == CatalogViewMode.CAROUSEL,
+                                onClick = { state.updateCatalogViewMode(CatalogViewMode.CAROUSEL) },
+                                leadingIcon = {
+                                    Icon(CloudStreamIcons.ViewCarousel, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Carrusel") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = cs.primary,
+                                    selectedLabelColor = Color.White,
+                                    selectedLeadingIconColor = Color.White,
+                                ),
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { state.loadHomeForSelectedProvider(state.selectedMainPageIndex.takeIf { it > 0 }) },
+                            modifier = Modifier.clip(CircleShape).background(cs.surfaceVariant).size(38.dp),
+                        ) {
+                            Icon(CloudStreamIcons.Refresh, contentDescription = "Recargar catálogo", tint = cs.onBackground, modifier = Modifier.size(18.dp))
+                        }
+                    }
 
                         when {
                             state.isAniListCatalogSelected -> {
@@ -552,6 +640,64 @@ fun HomeScreen(state: DesktopAppState) {
                                 }
                             }
 
+                            state.isCinemetaCatalogSelected -> {
+                                val f = state.cinemetaFilter
+                                val typeOptions = remember { CinemetaMediaType.entries.map { it to it.label } }
+                                val sortOptions = remember { CinemetaSort.entries.map { it to it.label } }
+                                val genreOptions = remember {
+                                    listOf("" to "Todos") + CINEMETA_GENRE_OPTIONS.map { it.value to it.label }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilterDropdownChip(
+                                        label = "Tipo",
+                                        selectedText = f.mediaType.label,
+                                        isActive = f.mediaType != CinemetaMediaType.MOVIE,
+                                        options = typeOptions,
+                                        onSelect = { state.updateCinemetaFilter(f.copy(mediaType = it)) },
+                                    )
+                                    FilterDropdownChip(
+                                        label = "Ordenar",
+                                        selectedText = f.sort.label,
+                                        isActive = f.sort != CinemetaSort.TOP,
+                                        options = sortOptions,
+                                        onSelect = { state.updateCinemetaFilter(f.copy(sort = it)) },
+                                    )
+                                    FilterDropdownChip(
+                                        label = "Género",
+                                        selectedText = CINEMETA_GENRE_OPTIONS.firstOrNull { it.value == f.genre }?.label ?: "Todos",
+                                        isActive = f.genre.isNotEmpty(),
+                                        options = genreOptions,
+                                        onSelect = { state.updateCinemetaFilter(f.copy(genre = it)) },
+                                    )
+                                    Button(
+                                        onClick = { state.pickRandomCinemetaItem() },
+                                        enabled = !state.cinemetaLoading,
+                                        colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = Color.White),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                    ) {
+                                        Icon(CloudStreamIcons.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Aleatorio", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    if (f != CinemetaCatalogFilter() || state.catalogQuickFilter.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                state.catalogQuickFilter = ""
+                                                state.updateCinemetaFilter(CinemetaCatalogFilter())
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text("Limpiar", color = cs.onBackground, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+
                             else -> {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -572,7 +718,15 @@ fun HomeScreen(state: DesktopAppState) {
                             }
                         }
                     }
-                }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(top = 14.dp, bottom = 96.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
 
                 // Hero Banner in Carousel mode when browsing General or Single Provider
                 if ((state.isGeneralCatalogSelected || isSingleProviderMode) &&
@@ -745,9 +899,7 @@ fun HomeScreen(state: DesktopAppState) {
 
                         if (state.aniListLoading) {
                             item(key = "anilist_loading") {
-                                Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(color = cs.primary)
-                                }
+                                ShimmerPosterGrid(cols = gridCols, rows = 2)
                             }
                         } else if (state.aniListError != null && filteredAniListItems.isEmpty()) {
                             item(key = "anilist_err") {
@@ -834,9 +986,7 @@ fun HomeScreen(state: DesktopAppState) {
 
                         if (state.jkLoading) {
                             item(key = "jk_loading") {
-                                Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(color = cs.primary)
-                                }
+                                ShimmerPosterGrid(cols = gridCols, rows = 2)
                             }
                         } else if (state.jkError != null && filteredJkItems.isEmpty()) {
                             item(key = "jk_err") {
@@ -900,6 +1050,77 @@ fun HomeScreen(state: DesktopAppState) {
                         }
                     }
 
+                    // MODE 2B: Cine & Series (Cinemeta API)
+                    state.isCinemetaCatalogSelected -> {
+                        item(key = "cinemeta_status") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${filteredCinemetaItems.size} títulos en Cinemeta (${state.cinemetaFilter.mediaType.label}) · click para elegir fuente",
+                                    color = cs.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+
+                        if (state.cinemetaLoading) {
+                            item(key = "cinemeta_loading") {
+                                ShimmerPosterGrid(cols = gridCols, rows = 2)
+                            }
+                        } else if (state.cinemetaError != null && filteredCinemetaItems.isEmpty()) {
+                            item(key = "cinemeta_err") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(36.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text("Error cargando Cinemeta: ${state.cinemetaError}", color = cs.ongoing)
+                                    Button(
+                                        onClick = { state.loadCinemetaCatalog(appendNextPage = false) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                                    ) { Text("Reintentar", fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                        } else if (filteredCinemetaItems.isEmpty()) {
+                            item(key = "cinemeta_empty") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(36.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text("No se encontraron películas ni series con esos filtros.", color = cs.onSurfaceVariant)
+                                    OutlinedButton(onClick = {
+                                        state.catalogQuickFilter = ""
+                                        state.updateCinemetaFilter(CinemetaCatalogFilter())
+                                    }) { Text("Limpiar filtros", color = cs.primary) }
+                                }
+                            }
+                        } else {
+                            val rows = filteredCinemetaItems.chunked(gridCols)
+                            itemsIndexed(rows, key = { rIdx, row -> "cmgrid_${rIdx}_${row.firstOrNull()?.id ?: ""}" }) { _, rowItems ->
+                                CinemetaGridRow(
+                                    rowItems = rowItems,
+                                    gridCols = gridCols,
+                                    onOpenItem = { item -> state.openCinemetaItem(item) },
+                                )
+                            }
+
+                            if (state.cinemetaHasNext || state.cinemetaLoadingMore) {
+                                item(key = "cinemeta_more") {
+                                    LoadMoreFooter(
+                                        loadingMore = state.cinemetaLoadingMore,
+                                        nextPage = (state.cinemetaSkip / 50) + 1,
+                                        label = "Cargar más de Cinemeta",
+                                        onClick = { state.loadMoreHomePage() },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // MODE 3: General Unified Catalog
                     state.isGeneralCatalogSelected -> {
                         item(key = "general_status") {
@@ -943,9 +1164,7 @@ fun HomeScreen(state: DesktopAppState) {
 
                         if (state.generalLoading && filteredGeneralSections.isEmpty()) {
                             item(key = "general_loading_center") {
-                                Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(color = cs.primary)
-                                }
+                                ShimmerPosterGrid(cols = gridCols, rows = 2)
                             }
                         } else if (!state.generalLoading && filteredGeneralSections.isEmpty()) {
                             item(key = "general_empty") {
@@ -1007,9 +1226,7 @@ fun HomeScreen(state: DesktopAppState) {
                     else -> {
                         if (state.homeLoading) {
                             item(key = "loading") {
-                                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(color = cs.primary)
-                                }
+                                ShimmerPosterGrid(cols = gridCols, rows = 2)
                             }
                         } else if (state.homeError != null) {
                             item(key = "err") {
@@ -1119,34 +1336,51 @@ fun HomeScreen(state: DesktopAppState) {
                     }
                 }
             }
+                    DesktopVerticalScrollbar(
+                        listState = listState,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
+                }
+            }
 
-            // Floating signature Provider Switcher FAB bottom-right
-            ExtendedFloatingActionButton(
-                onClick = { showPicker = true },
-                containerColor = cs.surfaceVariant,
-                contentColor = cs.onBackground,
+            // Floating Scroll-to-Top + Provider Switcher FAB bottom-right
+            Column(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(22.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    when {
-                        state.isAniListCatalogSelected -> CloudStreamIcons.Explore
-                        state.isJkDirectorySelected -> CloudStreamIcons.FilterList
-                        state.isGeneralCatalogSelected -> CloudStreamIcons.Public
-                        else -> CloudStreamIcons.Tune
-                    },
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                ScrollToTopFab(
+                    visible = showScrollTop,
+                    onClick = { coroutineScope.launch { listState.animateScrollToItem(0) } },
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    when {
-                        state.isAniListCatalogSelected -> "Descubrir Anime"
-                        state.isJkDirectorySelected -> "Directorio JKAnime"
-                        state.isGeneralCatalogSelected -> "General (Todos)"
-                        else -> state.selectedProviderName ?: "Fuentes"
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                )
+                ExtendedFloatingActionButton(
+                    onClick = { showPicker = true },
+                    containerColor = cs.surfaceVariant,
+                    contentColor = cs.onBackground,
+                ) {
+                    Icon(
+                        when {
+                            state.isAniListCatalogSelected -> CloudStreamIcons.Explore
+                            state.isJkDirectorySelected -> CloudStreamIcons.FilterList
+                            state.isCinemetaCatalogSelected -> CloudStreamIcons.Movie
+                            state.isGeneralCatalogSelected -> CloudStreamIcons.Public
+                            else -> CloudStreamIcons.Tune
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when {
+                            state.isAniListCatalogSelected -> "Descubrir Anime"
+                            state.isJkDirectorySelected -> "Directorio JKAnime"
+                            state.isCinemetaCatalogSelected -> "Cine & Series"
+                            state.isGeneralCatalogSelected -> "General (Todos)"
+                            else -> state.selectedProviderName ?: "Fuentes"
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }
@@ -1172,7 +1406,36 @@ fun HomeScreen(state: DesktopAppState) {
             onSelectAniList = { state.selectAniListCatalog() },
             isJkDirectorySelected = state.isJkDirectorySelected,
             onSelectJkDirectory = { state.selectJkDirectoryCatalog() },
+            isCinemetaSelected = state.isCinemetaCatalogSelected,
+            onSelectCinemeta = { state.selectCinemetaCatalog() },
         )
+    }
+}
+
+@Composable
+private fun CinemetaGridRow(
+    rowItems: List<CinemetaItem>,
+    gridCols: Int,
+    onOpenItem: (CinemetaItem) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        rowItems.forEach { item ->
+            DiscoveryPosterCard(
+                title = item.name,
+                posterUrl = item.posterUrl,
+                typeLabel = item.typeBadgeLabel,
+                statusLabel = item.releaseInfo,
+                scoreOutOf10 = item.scoreOutOf10,
+                onClick = { onOpenItem(item) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        repeat((gridCols - rowItems.size).coerceAtLeast(0)) {
+            Spacer(Modifier.weight(1f))
+        }
     }
 }
 

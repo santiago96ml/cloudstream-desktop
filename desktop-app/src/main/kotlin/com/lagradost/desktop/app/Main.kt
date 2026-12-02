@@ -77,9 +77,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.awt.AWTEvent
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
+import java.awt.Toolkit
+import java.awt.event.AWTEventListener
 import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -234,17 +238,42 @@ fun main(args: Array<String>) {
                         else -> {
                             val focusOwner = kfm.focusOwner
                             val typingInSwingText = focusOwner is JTextComponent
-                            if (!typingInSwingText && appState.currentRoute is ScreenRoute.Player) {
-                                appState.activePlayerKeyHandler?.invoke(e.keyCode) == true
-                            } else {
-                                false
+                            when {
+                                !typingInSwingText &&
+                                    e.isControlDown &&
+                                    e.keyCode == KeyEvent.VK_K &&
+                                    appState.currentRoute !is ScreenRoute.Player -> {
+                                    appState.navigateToTab(NavTab.Search)
+                                    true
+                                }
+                                !typingInSwingText && appState.currentRoute is ScreenRoute.Player -> {
+                                    appState.activePlayerKeyHandler?.invoke(e.keyCode) == true
+                                }
+                                else -> false
                             }
                         }
                     }
                 }
+                val mouseListener = AWTEventListener { event ->
+                    if (event is MouseEvent && event.id == MouseEvent.MOUSE_PRESSED && event.button == 4) {
+                        val comp = event.source as? java.awt.Component
+                        val inThisWindow = comp == null ||
+                            comp == awtWindow ||
+                            javax.swing.SwingUtilities.getWindowAncestor(comp) == awtWindow
+                        if (inThisWindow &&
+                            appState.activeLinkLoader == null &&
+                            appState.activeSourceResolver == null &&
+                            appState.backStack.size > 1
+                        ) {
+                            appState.navigateBack()
+                        }
+                    }
+                }
                 kfm.addKeyEventDispatcher(dispatcher)
+                Toolkit.getDefaultToolkit().addAWTEventListener(mouseListener, AWTEvent.MOUSE_EVENT_MASK)
                 onDispose {
                     kfm.removeKeyEventDispatcher(dispatcher)
+                    Toolkit.getDefaultToolkit().removeAWTEventListener(mouseListener)
                 }
             }
 

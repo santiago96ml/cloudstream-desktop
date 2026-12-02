@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +52,7 @@ import com.lagradost.desktop.app.state.DesktopAppState
 import com.lagradost.desktop.app.theme.LocalCloudStreamColors
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
 import com.lagradost.desktop.app.ui.components.DesktopHorizontalCarousel
+import com.lagradost.desktop.app.ui.components.DesktopVerticalScrollbar
 import com.lagradost.desktop.app.ui.components.PosterCard
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -259,11 +261,14 @@ fun SearchScreen(state: DesktopAppState) {
                 Text("No se encontraron resultados para '${state.searchQuery}'.", color = cs.onSurfaceVariant)
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
+            val listState = rememberLazyListState()
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
                 if (matchedGroups.isEmpty() && !state.searchBusy) {
                     item(key = "no_matches") {
                         Text(
@@ -336,6 +341,11 @@ fun SearchScreen(state: DesktopAppState) {
                         }
                     }
                 }
+            }
+                DesktopVerticalScrollbar(
+                    listState = listState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
         }
     }

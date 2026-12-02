@@ -11,8 +11,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import coil3.ImageLoader
 import coil3.PlatformContext
+import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import coil3.svg.SvgDecoder
+import okio.Path.Companion.toOkioPath
 import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.CloudStreamApp
@@ -39,9 +42,15 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.desktop.app.catalog.AniListAnimeItem
 import com.lagradost.desktop.app.catalog.AniListCatalogClient
 import com.lagradost.desktop.app.catalog.AniListCatalogFilter
+import com.lagradost.desktop.app.catalog.CineSeriesCatalogClient
+import com.lagradost.desktop.app.catalog.CinemetaCatalogFilter
+import com.lagradost.desktop.app.catalog.CinemetaItem
+import com.lagradost.desktop.app.catalog.CinemetaMediaType
 import com.lagradost.desktop.app.catalog.JkAnimeDirectoryClient
 import com.lagradost.desktop.app.catalog.JkDirectoryFilter
 import com.lagradost.desktop.app.catalog.JkDirectoryItem
+import com.lagradost.desktop.app.catalog.LibraryEpisodeChecker
+import com.lagradost.desktop.app.catalog.NewEpisodeAlert
 import com.lagradost.desktop.app.theme.DesktopAccentColor
 import com.lagradost.desktop.app.theme.DesktopThemeMode
 import com.lagradost.desktop.player.LocalStreamProxy
@@ -53,6 +62,7 @@ import com.lagradost.desktop.runtime.DesktopPluginManager
 import com.lagradost.desktop.runtime.DnsProvider
 import com.lagradost.desktop.runtime.FetchedRepository
 import com.lagradost.desktop.runtime.PluginCallResult
+import com.lagradost.desktop.runtime.ProviderHealthStats
 import com.lagradost.desktop.runtime.RepoSitePlugin
 import com.lagradost.desktop.runtime.RepositoryService
 import com.lagradost.desktop.runtime.RuntimeLogBuffer
@@ -201,275 +211,6 @@ enum class EpisodeSortOrder(val label: String) {
     DESCENDING("Último → 1 (recientes arriba)"),
 }
 
-const val GENERAL_CATALOG_PROVIDER = "__GENERAL__"
-const val ANILIST_CATALOG_PROVIDER = "__ANILIST__"
-const val JKANIME_DIRECTORY_PROVIDER = "__JKANIME_DIR__"
-
-enum class CatalogCategoryFilter(val label: String) {
-    ALL("Todo"),
-    ANIME("Anime"),
-    MOVIES("Películas"),
-    SERIES("Series"),
-}
-
-enum class CatalogAudioFilter(val label: String) {
-    ALL("Todos"),
-    SPANISH_DUB("Español / Latino"),
-    SUBBED("Subtitulado (SUB)"),
-}
-
-enum class CatalogViewMode(val label: String) {
-    GRID("Grilla"),
-    CAROUSEL("Carrusel"),
-}
-
-data class GeneralCatalogSection(
-    val providerName: String,
-    val sectionName: String,
-    val items: List<SearchResponse>,
-    val hasNext: Boolean = true,
-    val error: String? = null,
-)
-
-private val ACCENT_REGEX = Regex("\\p{Mn}+")
-private val SUB_MARKERS = listOf(
-    "subtitulad", "sub esp", "sub-esp", "sub espanol", "vose", "(sub)", "[sub]", "-sub", "subbed", "japones"
-)
-private val DUB_MARKERS = listOf(
-    "latino", "castellano", "doblado", "doblaje", "audio latino", "audio espanol",
-    "(dub)", "[dub]", "-dub", "dubbed", "-lat", "(lat)", "[lat]", "es-la", "es-es"
-)
-
-internal fun normalizeCatalogText(raw: String): String =
-    java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
-        .replace(ACCENT_REGEX, "")
-        .lowercase()
-
-private val LIVE_TV_NAME_HINTS = listOf(
-    "angulismo", "cablevision", "izzigo", "ppv", "sportsbite", "iptv", "tv en vivo"
-)
-
-internal fun isLiveTvProvider(api: MainAPI): Boolean {
-    val types = api.supportedTypes
-    if (types.isNotEmpty() && types.all { it == TvType.Live }) return true
-    if (TvType.Live in types && types.none {
-            it == TvType.Anime || it == TvType.AnimeMovie || it == TvType.Movie || it == TvType.TvSeries
-        }
-    ) return true
-    val normName = normalizeCatalogText(api.name)
-    return LIVE_TV_NAME_HINTS.any { normName.contains(it) }
-}
-
-internal fun providerMatchesCategory(api: MainAPI, category: CatalogCategoryFilter): Boolean {
-    if (api.mainUrl.equals("NONE", ignoreCase = true) || !api.hasMainPage) return false
-    if (isLiveTvProvider(api)) return false
-    if (category == CatalogCategoryFilter.ALL) return true
-    val types = api.supportedTypes
-    val normName = normalizeCatalogText(api.name)
-    return when (category) {
-        CatalogCategoryFilter.ALL -> true
-        CatalogCategoryFilter.ANIME -> {
-            types.any { it == TvType.Anime || it == TvType.AnimeMovie || it == TvType.OVA } ||
-                normName.contains("anime") || normName.contains("donghua")
-        }
-        CatalogCategoryFilter.MOVIES -> {
-            types.isEmpty() || types.any { it == TvType.Movie || it == TvType.AnimeMovie || it == TvType.Documentary }
-        }
-        CatalogCategoryFilter.SERIES -> {
-            types.isEmpty() || types.any { it == TvType.TvSeries || it == TvType.AsianDrama || it == TvType.Cartoon }
-        }
-    }
-}
-
-internal fun itemMatchesCategory(
-    item: SearchResponse,
-    sectionName: String,
-    provider: MainAPI?,
-    category: CatalogCategoryFilter,
-): Boolean {
-    if (category == CatalogCategoryFilter.ALL) return true
-    when (item.type) {
-        TvType.Anime, TvType.OVA -> return category == CatalogCategoryFilter.ANIME
-        TvType.AnimeMovie -> return category == CatalogCategoryFilter.ANIME || category == CatalogCategoryFilter.MOVIES
-        TvType.Movie, TvType.Documentary -> return category == CatalogCategoryFilter.MOVIES
-        TvType.TvSeries, TvType.AsianDrama, TvType.Cartoon -> return category == CatalogCategoryFilter.SERIES
-        else -> {}
-    }
-    val normSec = normalizeCatalogText(sectionName)
-    return when (category) {
-        CatalogCategoryFilter.ALL -> true
-        CatalogCategoryFilter.ANIME -> {
-            normSec.contains("anime") || normSec.contains("ova") || normSec.contains("donghua") ||
-                (provider != null && providerMatchesCategory(provider, CatalogCategoryFilter.ANIME))
-        }
-        CatalogCategoryFilter.MOVIES -> {
-            normSec.contains("pelicula") || normSec.contains("movie") || normSec.contains("cine") ||
-                (provider != null && providerMatchesCategory(provider, CatalogCategoryFilter.MOVIES))
-        }
-        CatalogCategoryFilter.SERIES -> {
-            normSec.contains("serie") || normSec.contains("dorama") || normSec.contains("drama") ||
-                (provider != null && providerMatchesCategory(provider, CatalogCategoryFilter.SERIES))
-        }
-    }
-}
-
-private fun containsDubMarker(normText: String): Boolean {
-    if (DUB_MARKERS.any { normText.contains(it) }) return true
-    return normText.contains("espanol") &&
-        !normText.contains("sub") &&
-        !normText.contains("vose")
-}
-
-internal fun itemMatchesAudioFilter(
-    item: SearchResponse,
-    sectionName: String,
-    provider: MainAPI?,
-    audio: CatalogAudioFilter,
-): Boolean {
-    if (audio == CatalogAudioFilter.ALL) return true
-    val dubSet = (item as? AnimeSearchResponse)?.dubStatus.orEmpty()
-    val normTitle = normalizeCatalogText(item.name)
-    val normUrl = normalizeCatalogText(item.url)
-    val normSec = normalizeCatalogText(sectionName)
-    val normProv = normalizeCatalogText(provider?.name ?: item.apiName)
-
-    val textHasSub = SUB_MARKERS.any { normTitle.contains(it) || normUrl.contains(it) || normSec.contains(it) }
-    val textHasDub = containsDubMarker(normTitle) || containsDubMarker(normUrl) || containsDubMarker(normSec)
-
-    val hasDub = DubStatus.Dubbed in dubSet || textHasDub
-    val hasSub = DubStatus.Subbed in dubSet || textHasSub
-
-    val provTypes = provider?.supportedTypes.orEmpty()
-    val isAnime = item is AnimeSearchResponse ||
-        item.type == TvType.Anime || item.type == TvType.AnimeMovie || item.type == TvType.OVA ||
-        (provTypes.isNotEmpty() && provTypes.all { it == TvType.Anime || it == TvType.AnimeMovie || it == TvType.OVA })
-
-    val provLang = normalizeCatalogText(provider?.lang.orEmpty())
-    val isSpanishProvider = provLang in setOf("es", "mx", "la", "ar") ||
-        normProv.contains("latino") || normProv.contains("espanol") || normProv.contains("castellano")
-
-    return when (audio) {
-        CatalogAudioFilter.ALL -> true
-        CatalogAudioFilter.SPANISH_DUB -> hasDub || (!hasSub && !isAnime && isSpanishProvider)
-        CatalogAudioFilter.SUBBED -> hasSub || (!hasDub && isAnime && !normProv.contains("sololatino"))
-    }
-}
-
-internal fun pickBestSectionForProvider(
-    api: MainAPI,
-    category: CatalogCategoryFilter,
-    audio: CatalogAudioFilter,
-): MainPageData? {
-    if (api.mainPage.isEmpty()) return null
-    return api.mainPage
-        .withIndex()
-        .maxByOrNull { (idx, mp) ->
-            val norm = normalizeCatalogText("${mp.name} ${mp.data}")
-            var score = 0
-            when (audio) {
-                CatalogAudioFilter.SPANISH_DUB -> {
-                    if (norm.contains("latino") || norm.contains("espanol") || norm.contains("castellano") ||
-                        norm.contains("doblado") || norm.contains("dub")
-                    ) {
-                        score += 10
-                    }
-                    if (norm.contains("subtitulad") || norm.contains("vose")) {
-                        score -= 6
-                    }
-                }
-                CatalogAudioFilter.SUBBED -> {
-                    if (norm.contains("sub") || norm.contains("vose")) {
-                        score += 10
-                    }
-                    if (norm.contains("latino") || norm.contains("castellano") || norm.contains("doblado")) {
-                        score -= 6
-                    }
-                }
-                CatalogAudioFilter.ALL -> {}
-            }
-            when (category) {
-                CatalogCategoryFilter.MOVIES -> {
-                    if (norm.contains("pelicula") || norm.contains("movie") || norm.contains("cine")) score += 8
-                }
-                CatalogCategoryFilter.ANIME -> {
-                    if (norm.contains("anime") || norm.contains("emision") || norm.contains("episodio")) score += 6
-                    if (norm.contains("pelicula") || norm.contains("donghua")) score -= 2
-                }
-                CatalogCategoryFilter.SERIES -> {
-                    if (norm.contains("serie") || norm.contains("dorama") || norm.contains("drama") || norm.contains("tv")) score += 8
-                }
-                CatalogCategoryFilter.ALL -> {}
-            }
-            // Prefer earlier sections on ties
-            score * 100 - idx
-        }?.value
-}
-
-internal fun mergeHomePageResponses(
-    existing: HomePageResponse?,
-    incoming: HomePageResponse?,
-): Pair<HomePageResponse?, Int> {
-    if (incoming == null) return existing to 0
-    if (existing == null) {
-        val count = incoming.items.sumOf { it.list.size }
-        return incoming to count
-    }
-    var addedCount = 0
-    val mergedLists = existing.items.toMutableList()
-    for (incList in incoming.items) {
-        val existingIdx = mergedLists.indexOfFirst { it.name.equals(incList.name, ignoreCase = true) }
-        if (existingIdx >= 0) {
-            val cur = mergedLists[existingIdx]
-            val seen = cur.list.mapTo(HashSet()) { it.url }
-            val fresh = incList.list.filter { seen.add(it.url) }
-            addedCount += fresh.size
-            if (fresh.isNotEmpty()) {
-                mergedLists[existingIdx] = cur.copy(list = cur.list + fresh)
-            }
-        } else {
-            val seen = HashSet<String>()
-            val unique = incList.list.filter { seen.add(it.url) }
-            addedCount += unique.size
-            if (unique.isNotEmpty()) {
-                mergedLists += incList.copy(list = unique)
-            }
-        }
-    }
-    return newHomePageResponse(mergedLists, hasNext = incoming.hasNext) to addedCount
-}
-
-internal fun interleaveCatalogItems(sections: List<GeneralCatalogSection>): List<SearchResponse> {
-    if (sections.isEmpty()) return emptyList()
-    val maxLen = sections.maxOfOrNull { it.items.size } ?: 0
-    val seen = HashSet<String>()
-    val out = ArrayList<SearchResponse>()
-    for (i in 0 until maxLen) {
-        for (sec in sections) {
-            val item = sec.items.getOrNull(i) ?: continue
-            val normTitle = normalizeCatalogText(item.name)
-                .replace(Regex("[^a-z0-9]+"), " ")
-                .trim()
-            val key = normTitle.ifBlank { "${item.apiName}::${item.url}" }
-            if (seen.add(key)) {
-                out.add(item)
-            }
-        }
-    }
-    return out
-}
-
-data class SourceResolverSession(
-    val title: String,
-    val altTitle: String?,
-    val coverUrl: String?,
-    val subtitle: String,
-    val synopsis: String?,
-    val searching: Boolean = true,
-    val completedProviders: Int = 0,
-    val totalProviders: Int = 0,
-    val groups: List<ProviderSearchGroup> = emptyList(),
-)
-
 data class ProviderSearchGroup(
     val providerName: String,
     val loading: Boolean = false,
@@ -510,11 +251,16 @@ class DesktopAppState(
     var hwDecodeEnabled by mutableStateOf(true)
     var useJsDelivr by mutableStateOf(false)
     var skipSeconds by mutableStateOf(10)
+    var playerVolume by mutableStateOf(100)
+    var playerSpeed by mutableStateOf(1.0)
+    var playerSubScale by mutableStateOf(1.0)
     var videoScaleMode by mutableStateOf(VideoScaleMode.FILL)
     var defaultEpisodeSort by mutableStateOf(EpisodeSortOrder.ASCENDING)
     var searchTimeoutSec by mutableStateOf(8)
     var hideSearchErrors by mutableStateOf(true)
     var showDiagnostics by mutableStateOf(false)
+
+    val episodePrefetchCache = EpisodePrefetchCache()
 
     // Navigation backstack
     val backStack = mutableStateListOf<ScreenRoute>(ScreenRoute.Tab(NavTab.Home))
@@ -545,6 +291,9 @@ class DesktopAppState(
 
     val isJkDirectorySelected: Boolean
         get() = selectedProviderName == JKANIME_DIRECTORY_PROVIDER
+
+    val isCinemetaCatalogSelected: Boolean
+        get() = selectedProviderName == CINEMETA_CATALOG_PROVIDER
 
     var generalSections by mutableStateOf<List<GeneralCatalogSection>>(emptyList())
     var generalLoading by mutableStateOf(false)
@@ -580,7 +329,17 @@ class DesktopAppState(
     var jkError by mutableStateOf<String?>(null)
     private var jkJob: Job? = null
 
-    // Inline Anime Source Resolver modal state
+    // Cinemeta (Cine & Series) discovery state
+    var cinemetaFilter by mutableStateOf(CinemetaCatalogFilter())
+    var cinemetaItems by mutableStateOf<List<CinemetaItem>>(emptyList())
+    var cinemetaSkip by mutableStateOf(0)
+    var cinemetaHasNext by mutableStateOf(false)
+    var cinemetaLoading by mutableStateOf(false)
+    var cinemetaLoadingMore by mutableStateOf(false)
+    var cinemetaError by mutableStateOf<String?>(null)
+    private var cinemetaJob: Job? = null
+
+    // Inline Source Resolver modal state
     var activeSourceResolver by mutableStateOf<SourceResolverSession?>(null)
     private var sourceResolverJob: Job? = null
 
@@ -620,6 +379,8 @@ class DesktopAppState(
 
     // Library state
     var bookmarks by mutableStateOf<List<BookmarkRecord>>(emptyList())
+    var newEpisodeAlerts by mutableStateOf<Map<String, NewEpisodeAlert>>(emptyMap())
+    var checkingLibraryEpisodes by mutableStateOf(false)
 
     // Extensions / Repos state
     var storedRepos by mutableStateOf<List<StoredRepository>>(emptyList())
@@ -628,6 +389,7 @@ class DesktopAppState(
     var batchInstallStatus by mutableStateOf<String?>(null)
     var installedPlugins by mutableStateOf<List<InstalledPluginRecord>>(emptyList())
     var registeredProviders by mutableStateOf<List<MainAPI>>(emptyList())
+    var providerHealth by mutableStateOf<Map<String, ProviderHealthStats>>(emptyMap())
 
     lateinit var imageLoader: ImageLoader
         private set
@@ -655,7 +417,15 @@ class DesktopAppState(
             }
             .build()
 
+        val imageCacheDir = File(DesktopPaths.cacheDir, "image_cache").also { it.mkdirs() }
         imageLoader = ImageLoader.Builder(platformContext)
+            .crossfade(true)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(imageCacheDir.toOkioPath())
+                    .maxSizeBytes(200L * 1024L * 1024L)
+                    .build()
+            }
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { coilOkHttpClient }))
                 add(SvgDecoder.Factory())
@@ -671,7 +441,8 @@ class DesktopAppState(
             syncStateFromDb()
             val savedSpecial = selectedProviderName == GENERAL_CATALOG_PROVIDER ||
                 selectedProviderName == ANILIST_CATALOG_PROVIDER ||
-                selectedProviderName == JKANIME_DIRECTORY_PROVIDER
+                selectedProviderName == JKANIME_DIRECTORY_PROVIDER ||
+                selectedProviderName == CINEMETA_CATALOG_PROVIDER
             val savedValid = savedSpecial ||
                 (selectedProviderName != null && registeredProviders.any { it.name == selectedProviderName })
             if (!savedValid && registeredProviders.isNotEmpty()) {
@@ -680,10 +451,15 @@ class DesktopAppState(
             when {
                 isAniListCatalogSelected -> loadAniListCatalog()
                 isJkDirectorySelected -> loadJkDirectory()
+                isCinemetaCatalogSelected -> loadCinemetaCatalog()
                 isGeneralCatalogSelected && registeredProviders.isNotEmpty() -> loadGeneralCatalog()
                 selectedProviderName != null -> loadHomeForSelectedProvider()
             }
-            refreshAllRepos()
+            // Defer repo manifest check so initial catalog loads without competing for bandwidth
+            launch {
+                delay(2500L)
+                refreshAllRepos()
+            }
         }
     }
 
@@ -694,7 +470,15 @@ class DesktopAppState(
             DnsProvider.entries.firstOrNull { it.name == prefs.getString("dns", "SYSTEM") }?.let { dnsProvider = it }
             hwDecodeEnabled = prefs.getBoolean("hwdec", true)
             useJsDelivr = prefs.getBoolean("jsdelivr", false)
-            skipSeconds = prefs.getInt("skip_sec", 10).coerceIn(5, 30)
+            if (!prefs.getBoolean("skip_sec_v2_default_10", false)) {
+                skipSeconds = 10
+                prefs.edit().putInt("skip_sec", 10).putBoolean("skip_sec_v2_default_10", true).apply()
+            } else {
+                skipSeconds = prefs.getInt("skip_sec", 10).coerceIn(5, 30)
+            }
+            playerVolume = prefs.getInt("player_volume", 100).coerceIn(0, 150)
+            playerSpeed = prefs.getString("player_speed", "1.0")?.toDoubleOrNull()?.coerceIn(0.25, 3.0) ?: 1.0
+            playerSubScale = prefs.getString("player_sub_scale", "1.0")?.toDoubleOrNull()?.coerceIn(0.4, 2.5) ?: 1.0
             VideoScaleMode.entries.firstOrNull { it.name == prefs.getString("video_scale_mode", "FILL") }
                 ?.let { videoScaleMode = it }
             EpisodeSortOrder.entries.firstOrNull { it.name == prefs.getString("episode_sort_order", "ASCENDING") }
@@ -751,6 +535,59 @@ class DesktopAppState(
         }
     }
 
+    fun updatePlayerPrefs(
+        volume: Int = playerVolume,
+        speed: Double = playerSpeed,
+        subScale: Double = playerSubScale,
+    ) {
+        val clampedVol = volume.coerceIn(0, 150)
+        val clampedSpeed = speed.coerceIn(0.25, 3.0)
+        val clampedSub = subScale.coerceIn(0.4, 2.5)
+        playerVolume = clampedVol
+        playerSpeed = clampedSpeed
+        playerSubScale = clampedSub
+        runCatching {
+            prefs.edit()
+                .putInt("player_volume", clampedVol)
+                .putString("player_speed", "%.2f".format(java.util.Locale.US, clampedSpeed))
+                .putString("player_sub_scale", "%.2f".format(java.util.Locale.US, clampedSub))
+                .apply()
+        }
+    }
+
+    fun refreshProviderHealth() {
+        providerHealth = invoker.healthSnapshot()
+    }
+
+    fun checkLibraryNewEpisodes() {
+        if (checkingLibraryEpisodes) return
+        val watching = bookmarks.filter { it.watchStatus == "WATCHING" }
+        if (watching.isEmpty()) {
+            showToast("No tenés títulos en 'Viendo' para revisar")
+            return
+        }
+        scope.launch {
+            checkingLibraryEpisodes = true
+            try {
+                val alerts = LibraryEpisodeChecker.checkWatchingBookmarks(
+                    bookmarks = bookmarks,
+                    watchHistory = watchHistory,
+                    episodeProgressLoader = { showKey -> db.getEpisodeProgressForShow(showKey) },
+                    providers = registeredProviders,
+                    invoker = invoker,
+                )
+                newEpisodeAlerts = alerts
+                if (alerts.isEmpty()) {
+                    showToast("Estás al día con todos tus títulos en 'Viendo'")
+                } else {
+                    showToast("¡${alerts.size} título(s) con nuevos episodios disponibles!")
+                }
+            } finally {
+                checkingLibraryEpisodes = false
+            }
+        }
+    }
+
     fun showToast(message: String) {
         scope.launch {
             snackbarHost.showSnackbar(message)
@@ -777,7 +614,10 @@ class DesktopAppState(
         when (tab) {
             NavTab.Library -> bookmarks = db.getBookmarks()
             NavTab.Downloads -> downloadManager.refresh()
-            NavTab.Extensions -> syncStateFromDb()
+            NavTab.Extensions -> {
+                syncStateFromDb()
+                refreshProviderHealth()
+            }
             NavTab.Home -> watchHistory = db.getWatchHistory(30)
             NavTab.Search -> searchHistory = db.getSearchHistory(25)
             else -> {}
@@ -820,10 +660,12 @@ class DesktopAppState(
         homeLoadJob?.cancel()
         aniListJob?.cancel()
         jkJob?.cancel()
+        cinemetaJob?.cancel()
         homeLoading = false
         homeLoadingMore = false
         aniListLoading = false
         jkLoading = false
+        cinemetaLoading = false
         selectedProviderName = GENERAL_CATALOG_PROVIDER
         selectedMainPageIndex = 0
         heroIndex = 0
@@ -835,9 +677,11 @@ class DesktopAppState(
         homeLoadJob?.cancel()
         generalCatalogJob?.cancel()
         jkJob?.cancel()
+        cinemetaJob?.cancel()
         homeLoading = false
         generalLoading = false
         jkLoading = false
+        cinemetaLoading = false
         selectedProviderName = ANILIST_CATALOG_PROVIDER
         selectedMainPageIndex = 0
         heroIndex = 0
@@ -851,9 +695,11 @@ class DesktopAppState(
         homeLoadJob?.cancel()
         generalCatalogJob?.cancel()
         aniListJob?.cancel()
+        cinemetaJob?.cancel()
         homeLoading = false
         generalLoading = false
         aniListLoading = false
+        cinemetaLoading = false
         selectedProviderName = JKANIME_DIRECTORY_PROVIDER
         selectedMainPageIndex = 0
         heroIndex = 0
@@ -863,14 +709,34 @@ class DesktopAppState(
         }
     }
 
+    fun selectCinemetaCatalog() {
+        homeLoadJob?.cancel()
+        generalCatalogJob?.cancel()
+        aniListJob?.cancel()
+        jkJob?.cancel()
+        homeLoading = false
+        generalLoading = false
+        aniListLoading = false
+        jkLoading = false
+        selectedProviderName = CINEMETA_CATALOG_PROVIDER
+        selectedMainPageIndex = 0
+        heroIndex = 0
+        runCatching { prefs.edit().putString("last_provider", CINEMETA_CATALOG_PROVIDER).apply() }
+        if (cinemetaItems.isEmpty()) {
+            loadCinemetaCatalog(appendNextPage = false)
+        }
+    }
+
     fun selectProvider(name: String) {
         generalCatalogJob?.cancel()
         aniListJob?.cancel()
         jkJob?.cancel()
+        cinemetaJob?.cancel()
         generalLoading = false
         generalLoadingMore = false
         aniListLoading = false
         jkLoading = false
+        cinemetaLoading = false
         selectedProviderName = name
         selectedMainPageIndex = 0
         homePageNumber = 1
@@ -1065,38 +931,146 @@ class DesktopAppState(
         }
     }
 
+    fun updateCinemetaFilter(filter: CinemetaCatalogFilter) {
+        if (cinemetaFilter == filter) return
+        cinemetaFilter = filter
+        loadCinemetaCatalog(appendNextPage = false)
+    }
+
+    fun loadCinemetaCatalog(appendNextPage: Boolean = false) {
+        if (appendNextPage && (cinemetaLoading || cinemetaLoadingMore || !cinemetaHasNext)) return
+        val filter = cinemetaFilter
+        val targetSkip = if (appendNextPage) cinemetaSkip + 50 else 0
+        cinemetaJob?.cancel()
+        cinemetaJob = scope.launch {
+            if (appendNextPage) {
+                cinemetaLoadingMore = true
+            } else {
+                cinemetaLoading = true
+                cinemetaError = null
+                cinemetaSkip = 0
+            }
+            runCatching {
+                CineSeriesCatalogClient.fetchPage(filter, skip = targetSkip)
+            }.onSuccess { res ->
+                if (appendNextPage) {
+                    val seen = cinemetaItems.mapTo(HashSet()) { it.id }
+                    cinemetaItems = cinemetaItems + res.items.filter { seen.add(it.id) }
+                } else {
+                    cinemetaItems = res.items
+                }
+                cinemetaSkip = res.skip
+                cinemetaHasNext = res.hasNextPage
+                cinemetaError = null
+            }.onFailure { ex ->
+                if (ex is kotlinx.coroutines.CancellationException) throw ex
+                val msg = ex.message?.takeIf { it.isNotBlank() } ?: "No se pudo consultar Cine & Series"
+                if (appendNextPage) {
+                    showToast("Error cargando más títulos: $msg")
+                } else {
+                    cinemetaError = msg
+                }
+            }
+            cinemetaLoading = false
+            cinemetaLoadingMore = false
+        }
+    }
+
+    fun pickRandomCinemetaItem() {
+        if (cinemetaLoading) return
+        val filter = cinemetaFilter
+        scope.launch {
+            cinemetaLoading = true
+            runCatching {
+                CineSeriesCatalogClient.fetchRandom(filter)
+            }.onSuccess { item ->
+                if (item != null) {
+                    openCinemetaItem(item)
+                } else {
+                    showToast("No se encontraron títulos aleatorios con esos filtros")
+                }
+            }.onFailure { ex ->
+                showToast("Error al elegir título aleatorio: ${ex.message}")
+            }
+            cinemetaLoading = false
+        }
+    }
+
+    fun openCinemetaItem(item: CinemetaItem) {
+        val cat = if (item.type.equals("series", ignoreCase = true)) {
+            CatalogCategoryFilter.SERIES
+        } else {
+            CatalogCategoryFilter.MOVIES
+        }
+        openSourceResolver(
+            title = item.name,
+            altTitle = null,
+            coverUrl = item.posterUrl,
+            subtitle = listOfNotNull(
+                item.typeBadgeLabel,
+                item.releaseInfo?.takeIf { it.isNotBlank() },
+                item.scoreOutOf10?.let { "★ %.1f".format(it) },
+            ).joinToString(" · "),
+            synopsis = item.description,
+            mediaCategory = cat,
+        )
+    }
+
     fun openSourceResolver(
         title: String,
         altTitle: String? = null,
         coverUrl: String? = null,
         subtitle: String = "",
         synopsis: String? = null,
+        mediaCategory: CatalogCategoryFilter = CatalogCategoryFilter.ANIME,
     ) {
         sourceResolverJob?.cancel()
         val cleanPrimary = title.trim()
         val cleanAlt = altTitle?.trim()?.takeIf { it.isNotBlank() && !it.equals(cleanPrimary, ignoreCase = true) }
 
-        val animeProviders = registeredProviders.filter { api ->
+        val targetProviders = registeredProviders.filter { api ->
             if (api.mainUrl.equals("NONE", ignoreCase = true) || invoker.isNonSearchable(api.name) || isLiveTvProvider(api)) {
                 return@filter false
             }
             val types = api.supportedTypes
             val normName = normalizeCatalogText(api.name)
-            types.isEmpty() ||
-                types.any { it == TvType.Anime || it == TvType.AnimeMovie || it == TvType.OVA } ||
-                normName.contains("anime") || normName.contains("donghua") ||
-                normName.contains("cuevana") || normName.contains("sololatino")
+            when (mediaCategory) {
+                CatalogCategoryFilter.MOVIES -> {
+                    types.isEmpty() ||
+                        types.any { it == TvType.Movie || it == TvType.AnimeMovie || it == TvType.Documentary } ||
+                        normName.contains("cuevana") || normName.contains("cine") || normName.contains("pelis") || normName.contains("sololatino")
+                }
+                CatalogCategoryFilter.SERIES -> {
+                    types.isEmpty() ||
+                        types.any { it == TvType.TvSeries || it == TvType.AsianDrama || it == TvType.Cartoon } ||
+                        normName.contains("cuevana") || normName.contains("series") || normName.contains("dorama") || normName.contains("sololatino")
+                }
+                else -> {
+                    types.isEmpty() ||
+                        types.any { it == TvType.Anime || it == TvType.AnimeMovie || it == TvType.OVA } ||
+                        normName.contains("anime") || normName.contains("donghua") ||
+                        normName.contains("cuevana") || normName.contains("sololatino")
+                }
+            }
         }.sortedByDescending { api ->
             val normName = normalizeCatalogText(api.name)
-            when {
-                normName.contains("animejl") || normName.contains("jkanime") ||
-                    normName.contains("animeav1") || normName.contains("latanime") -> 10
-                normName.contains("tioanime") || normName.contains("monos") -> 5
-                else -> 0
+            when (mediaCategory) {
+                CatalogCategoryFilter.MOVIES, CatalogCategoryFilter.SERIES -> when {
+                    normName.contains("cuevana") || normName.contains("sololatino") ||
+                        normName.contains("cinecalidad") || normName.contains("pelisplus") -> 10
+                    normName.contains("seriesflix") || normName.contains("lamovie") || normName.contains("allcalidad") -> 6
+                    else -> 0
+                }
+                else -> when {
+                    normName.contains("animejl") || normName.contains("jkanime") ||
+                        normName.contains("animeav1") || normName.contains("latanime") -> 10
+                    normName.contains("tioanime") || normName.contains("monos") -> 5
+                    else -> 0
+                }
             }
         }
 
-        if (animeProviders.isEmpty()) {
+        if (targetProviders.isEmpty()) {
             activeSourceResolver = SourceResolverSession(
                 title = cleanPrimary,
                 altTitle = cleanAlt,
@@ -1119,7 +1093,7 @@ class DesktopAppState(
             synopsis = synopsis,
             searching = true,
             completedProviders = 0,
-            totalProviders = animeProviders.size,
+            totalProviders = targetProviders.size,
             groups = emptyList(),
         )
 
@@ -1129,7 +1103,7 @@ class DesktopAppState(
             val collected = java.util.Collections.synchronizedList(mutableListOf<ProviderSearchGroup>())
             try {
                 coroutineScope {
-                    animeProviders.forEach { api ->
+                    targetProviders.forEach { api ->
                         launch {
                             var res = semaphore.withPermit { invoker.search(api, cleanPrimary) }
                             val primaryEmpty = res !is PluginCallResult.Success || res.data.isEmpty()
@@ -1331,6 +1305,10 @@ class DesktopAppState(
             loadJkDirectory(appendNextPage = false)
             return
         }
+        if (isCinemetaCatalogSelected) {
+            loadCinemetaCatalog(appendNextPage = false)
+            return
+        }
         if (isGeneralCatalogSelected) {
             loadGeneralCatalog(forceRefresh = true)
             return
@@ -1379,6 +1357,10 @@ class DesktopAppState(
         }
         if (isJkDirectorySelected) {
             loadJkDirectory(appendNextPage = true)
+            return
+        }
+        if (isCinemetaCatalogSelected) {
+            loadCinemetaCatalog(appendNextPage = true)
             return
         }
         if (isGeneralCatalogSelected) {
@@ -1580,6 +1562,11 @@ class DesktopAppState(
         bookmarks = db.getBookmarks()
     }
 
+    fun prefetchNextEpisode(api: MainAPI, episode: Episode) {
+        if (episode.data.isBlank()) return
+        episodePrefetchCache.prefetchIfNeeded(scope, invoker, api, episode.data)
+    }
+
     fun startStreamingPlayback(
         api: MainAPI,
         title: String,
@@ -1598,6 +1585,34 @@ class DesktopAppState(
         val canonicalEps = if (episodes.isNotEmpty()) episodes else listOf(episode)
         val epIdx = canonicalEps.indexOfFirst { it.data == episode.data }.let { if (it >= 0) it else 0 }
         val epLabel = episode.name?.takeIf { it.isNotBlank() } ?: episode.episode?.let { "Episodio $it" }
+
+        val prefetched = episodePrefetchCache.consume(api.name, episode.data)
+        if (prefetched != null && prefetched.links.isNotEmpty()) {
+            val sortedLinks = sortExtractedLinks(prefetched.links, preferredSourceName)
+            val route = ScreenRoute.Player(
+                title = title,
+                episodeLabel = epLabel,
+                providerName = api.name,
+                showUrl = showUrl,
+                posterUrl = posterUrl,
+                linksFlow = MutableStateFlow(sortedLinks),
+                subsFlow = MutableStateFlow(prefetched.subs),
+                isExtractingFlow = MutableStateFlow(false),
+                episodeDataUrl = episode.data,
+                preferredSourceName = preferredSourceName,
+                episodeList = canonicalEps,
+                currentEpisodeIndex = epIdx,
+                startPositionMs = startPositionMs.coerceAtLeast(0L),
+            )
+            val current = backStack.lastOrNull()
+            if (replacePlayer && current is ScreenRoute.Player) {
+                backStack[backStack.lastIndex] = route
+            } else {
+                backStack.add(route)
+            }
+            linkExtractionBusy = false
+            return
+        }
 
         val session = LinkLoaderSession(
             title = title,

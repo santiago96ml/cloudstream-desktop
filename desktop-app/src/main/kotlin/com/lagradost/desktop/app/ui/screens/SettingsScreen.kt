@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
@@ -42,6 +43,7 @@ import com.lagradost.desktop.app.theme.DesktopAccentColor
 import com.lagradost.desktop.app.theme.DesktopThemeMode
 import com.lagradost.desktop.app.theme.LocalCloudStreamColors
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
+import com.lagradost.desktop.app.ui.components.DesktopVerticalScrollbar
 import com.lagradost.desktop.player.VideoScaleMode
 import com.lagradost.desktop.runtime.DnsProvider
 import com.lagradost.desktop.storage.DesktopPaths
@@ -54,12 +56,15 @@ import java.io.File
 @Composable
 fun SettingsScreen(state: DesktopAppState) {
     val cs = LocalCloudStreamColors.current
+    val listState = rememberLazyListState()
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().background(cs.background).padding(20.dp),
-        contentPadding = PaddingValues(bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize().background(cs.background)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(20.dp),
+            contentPadding = PaddingValues(bottom = 40.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
         item(key = "title") {
             Text("Configuración", color = cs.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
@@ -130,11 +135,26 @@ fun SettingsScreen(state: DesktopAppState) {
                 Spacer(Modifier.height(8.dp))
                 Text("Salto rápido de tiempo", color = cs.onSurfaceVariant, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(5, 10, 15, 30).forEach { sec ->
+                    listOf(5, 10, 15, 20, 30).forEach { sec ->
                         FilterChip(
                             selected = state.skipSeconds == sec,
                             onClick = { state.updateSettings(state.dnsProvider, state.hwDecodeEnabled, state.useJsDelivr, sec) },
                             label = { Text("${sec}s") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primary,
+                                selectedLabelColor = Color.White,
+                            )
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Tamaño de subtítulos predeterminado", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0.7, 1.0, 1.3, 1.6).forEach { scale ->
+                        FilterChip(
+                            selected = kotlin.math.abs(state.playerSubScale - scale) < 0.05,
+                            onClick = { state.updatePlayerPrefs(subScale = scale) },
+                            label = { Text("${scale}x") },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = cs.primary,
                                 selectedLabelColor = Color.White,
@@ -334,6 +354,11 @@ fun SettingsScreen(state: DesktopAppState) {
                 }
             }
         }
+        }
+        DesktopVerticalScrollbar(
+            listState = listState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 

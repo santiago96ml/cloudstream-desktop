@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -61,6 +62,7 @@ import com.lagradost.desktop.app.state.canonicalizeEpisodes
 import com.lagradost.desktop.app.theme.LocalCloudStreamColors
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
 import com.lagradost.desktop.app.ui.components.DesktopHorizontalCarousel
+import com.lagradost.desktop.app.ui.components.DesktopVerticalScrollbar
 import com.lagradost.desktop.app.ui.components.PosterCard
 import com.lagradost.desktop.app.ui.components.formatTimeMs
 import java.awt.Toolkit
@@ -133,11 +135,14 @@ fun DetailsScreen(
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 40.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+            val listState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 40.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                 // Hero header with poster & metadata
                 item(key = "header") {
                     Box(modifier = Modifier.fillMaxWidth().height(340.dp)) {
@@ -548,6 +553,11 @@ fun DetailsScreen(
                         }
                     }
                 }
+            }
+                DesktopVerticalScrollbar(
+                    listState = listState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
         }
 

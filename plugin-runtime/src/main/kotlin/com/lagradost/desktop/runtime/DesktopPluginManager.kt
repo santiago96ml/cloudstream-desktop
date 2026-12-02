@@ -20,9 +20,14 @@ import com.lagradost.desktop.storage.DatabaseManager
 import com.lagradost.desktop.storage.DesktopPaths
 import com.lagradost.desktop.storage.InstalledPluginRecord
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URLClassLoader
@@ -78,17 +83,29 @@ class DesktopPluginManager(
     suspend fun loadAllEnabledFromDb(): List<LoadedPluginHandle> = withContext(Dispatchers.IO) {
         val records = db.getInstalledPlugins()
         _installedRecords.value = records
-        val loaded = mutableListOf<LoadedPluginHandle>()
-        for (rec in records) {
-            if (!rec.enabled) continue
-            val f = File(rec.filePath)
-            if (!f.isFile) {
-                Log.w(TAG, "Missing .cs3 file for ${rec.internalName}: ${rec.filePath}")
-                continue
-            }
-            runCatching { loadCs3File(rec.internalName, f) }
-                .onSuccess { loaded += it }
-                .onFailure { Log.e(TAG, "Failed loading plugin ${rec.internalName}: ${it.message}", it) }
+        val semaphore = Semaphore(4)
+        val loaded = coroutineScope {
+            records
+                .filter { it.enabled }
+                .mapNotNull { rec ->
+                    val f = File(rec.filePath)
+                    if (!f.isFile) {
+                        Log.w(TAG, "Missing .cs3 file for ${rec.internalName}: ${rec.filePath}")
+                        null
+                    } else {
+                        async {
+                            semaphore.withPermit {
+                                runCatching { loadCs3File(rec.internalName, f) }
+                                    .onFailure {
+                                        Log.e(TAG, "Failed loading plugin ${rec.internalName}: ${it.message}", it)
+                                    }
+                                    .getOrNull()
+                            }
+                        }
+                    }
+                }
+                .awaitAll()
+                .filterNotNull()
         }
         refreshSnapshots()
         loaded
@@ -178,65 +195,67 @@ class DesktopPluginManager(
         refreshSnapshots()
     }
 
-    fun loadCs3File(internalName: String, cs3File: File): LoadedPluginHandle = synchronized(lock) {
-        // Ensure clean unload before reload so no stale classloader locks jar or duplicates providers
-        unloadPlugin(internalName)
-
+    fun loadCs3File(internalName: String, cs3File: File): LoadedPluginHandle {
         val conversion = DexToJarConverter.convertOrCached(cs3File)
-        val jarUrl = conversion.jarFile.toURI().toURL()
-        val loader = URLClassLoader(arrayOf(jarUrl), DesktopPluginManager::class.java.classLoader)
+        return synchronized(lock) {
+            // Ensure clean unload before reload so no stale classloader locks jar or duplicates providers
+            unloadPlugin(internalName)
 
-        var success = false
-        try {
-            val manifestText = loader.getResourceAsStream("manifest.json")?.use {
-                it.readBytes().toString(Charsets.UTF_8)
-            } ?: error("manifest.json missing in ${cs3File.name}")
+            val jarUrl = conversion.jarFile.toURI().toURL()
+            val loader = URLClassLoader(arrayOf(jarUrl), DesktopPluginManager::class.java.classLoader)
 
-            val manifest = manifestMapper.readValue<Cs3ManifestJson>(manifestText)
-            val className = manifest.pluginClassName?.takeIf { it.isNotBlank() }
-                ?: error("pluginClassName missing in manifest.json of ${cs3File.name}")
+            var success = false
+            try {
+                val manifestText = loader.getResourceAsStream("manifest.json")?.use {
+                    it.readBytes().toString(Charsets.UTF_8)
+                } ?: error("manifest.json missing in ${cs3File.name}")
 
-            val pluginCls = loader.loadClass(className)
-            val instance = pluginCls.getDeclaredConstructor().newInstance() as BasePlugin
-            val pluginTagPath = "${cs3File.absolutePath}::${internalName}"
-            instance.filename = pluginTagPath
+                val manifest = manifestMapper.readValue<Cs3ManifestJson>(manifestText)
+                val className = manifest.pluginClassName?.takeIf { it.isNotBlank() }
+                    ?: error("pluginClassName missing in manifest.json of ${cs3File.name}")
 
-            val context = DesktopContext(loader)
-            if (manifest.requiresResources && instance is Plugin) {
-                val assets = AssetManager().apply { addAssetPath(cs3File.absolutePath) }
-                instance.resources = Resources(assets, DisplayMetrics(), Configuration())
-            }
+                val pluginCls = loader.loadClass(className)
+                val instance = pluginCls.getDeclaredConstructor().newInstance() as BasePlugin
+                val pluginTagPath = "${cs3File.absolutePath}::${internalName}"
+                instance.filename = pluginTagPath
 
-            val beforeProviders = APIHolder.allProviders.toSet()
-            val beforeExtractors = extractorApis.toSet()
+                val context = DesktopContext(loader)
+                if (manifest.requiresResources && instance is Plugin) {
+                    val assets = AssetManager().apply { addAssetPath(cs3File.absolutePath) }
+                    instance.resources = Resources(assets, DisplayMetrics(), Configuration())
+                }
 
-            if (instance is Plugin) {
-                instance.load(context)
-            } else {
-                instance.load()
-            }
+                val beforeProviders = APIHolder.allProviders.toSet()
+                val beforeExtractors = extractorApis.toSet()
 
-            val addedProviders = APIHolder.allProviders.filter { it !in beforeProviders }
-            val addedExtractors = extractorApis.filter { it !in beforeExtractors }
-            addedProviders.forEach { it.sourcePlugin = pluginTagPath }
-            addedExtractors.forEach { it.sourcePlugin = pluginTagPath }
+                if (instance is Plugin) {
+                    instance.load(context)
+                } else {
+                    instance.load()
+                }
 
-            val handle = LoadedPluginHandle(
-                internalName = internalName,
-                cs3File = cs3File,
-                jarFile = conversion.jarFile,
-                classLoader = loader,
-                instance = instance,
-                providerNames = addedProviders.map { it.name },
-                extractorCount = addedExtractors.size,
-            )
-            loadedHandles[internalName] = handle
-            success = true
-            Log.i(TAG, "Loaded '$internalName' -> providers=${handle.providerNames}, extractors=${handle.extractorCount}")
-            return handle
-        } finally {
-            if (!success) {
-                runCatching { loader.close() }
+                val addedProviders = APIHolder.allProviders.filter { it !in beforeProviders }
+                val addedExtractors = extractorApis.filter { it !in beforeExtractors }
+                addedProviders.forEach { it.sourcePlugin = pluginTagPath }
+                addedExtractors.forEach { it.sourcePlugin = pluginTagPath }
+
+                val handle = LoadedPluginHandle(
+                    internalName = internalName,
+                    cs3File = cs3File,
+                    jarFile = conversion.jarFile,
+                    classLoader = loader,
+                    instance = instance,
+                    providerNames = addedProviders.map { it.name },
+                    extractorCount = addedExtractors.size,
+                )
+                loadedHandles[internalName] = handle
+                success = true
+                Log.i(TAG, "Loaded '$internalName' -> providers=${handle.providerNames}, extractors=${handle.extractorCount}")
+                handle
+            } finally {
+                if (!success) {
+                    runCatching { loader.close() }
+                }
             }
         }
     }

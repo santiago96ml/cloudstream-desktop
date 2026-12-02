@@ -145,6 +145,9 @@ private fun PlayerSessionContent(
         MpvController(
             hardwareDecode = state.hwDecodeEnabled,
             initialScaleMode = state.videoScaleMode,
+            initialVolume = state.playerVolume,
+            initialSpeed = state.playerSpeed,
+            initialSubScale = state.playerSubScale,
         )
     }
     val mpvState by controller.state.collectAsState()
@@ -158,6 +161,9 @@ private fun PlayerSessionContent(
 
     var sidePanel by remember { mutableStateOf(PlayerSidePanel.NONE) }
     var activeLinkUrl by remember { mutableStateOf(route.linksFlow.value.firstOrNull()?.url) }
+    var autoNextCanceled by remember { mutableStateOf(false) }
+    var autoNextSeconds by remember { mutableStateOf<Int?>(null) }
+    var prefetchedNextUrl by remember { mutableStateOf<String?>(null) }
     val triedFailedUrls = remember { mutableSetOf<String>() }
     var lastActivityMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var lastHideAtMs by remember { mutableStateOf(0L) }
@@ -371,6 +377,39 @@ private fun PlayerSessionContent(
         }
     }
 
+    // Background prefetch of next episode when reaching 82% of current episode
+    val nextEp = if (hasNextEp) route.episodeList[route.currentEpisodeIndex + 1] else null
+    LaunchedEffect(mpvState.positionMs, mpvState.durationMs, nextEp?.data) {
+        val targetNext = nextEp ?: return@LaunchedEffect
+        val dur = mpvState.durationMs
+        if (dur > 60_000L && mpvState.positionMs >= (dur * 0.82).toLong() && prefetchedNextUrl != targetNext.data) {
+            val api = state.registeredProviders.firstOrNull { it.name == route.providerName }
+            if (api != null) {
+                prefetchedNextUrl = targetNext.data
+                state.prefetchNextEpisode(api, targetNext)
+            }
+        }
+    }
+
+    // Auto-next episode countdown on EOF when another episode exists
+    LaunchedEffect(mpvState.eofReached, hasNextEp, autoNextCanceled, nextEp?.data) {
+        val targetNext = nextEp
+        if (!mpvState.eofReached || !hasNextEp || autoNextCanceled || targetNext == null) {
+            autoNextSeconds = null
+            return@LaunchedEffect
+        }
+        for (sec in 5 downTo 1) {
+            autoNextSeconds = sec
+            delay(1000L)
+            if (autoNextCanceled || !controller.state.value.eofReached) {
+                autoNextSeconds = null
+                return@LaunchedEffect
+            }
+        }
+        autoNextSeconds = null
+        switchToEpisode(targetNext)
+    }
+
     // Register global player keyboard handler (dispatched by Main.kt KeyEventDispatcher)
     DisposableEffect(controller, route, isFullscreen, hasPrevEp, hasNextEp) {
         state.activePlayerKeyHandler = { keyCode ->
@@ -392,12 +431,31 @@ private fun PlayerSessionContent(
                         controller.seekRelative(state.skipSeconds)
                         true
                     }
+                    KeyEvent.VK_S -> {
+                        controller.seekRelative(85)
+                        state.showToast("Intro saltada (+85s)")
+                        true
+                    }
+                    KeyEvent.VK_Z -> {
+                        controller.adjustSubDelay(-0.5)
+                        state.showToast("Subtítulos: %.1fs".format(controller.state.value.subDelaySec))
+                        true
+                    }
+                    KeyEvent.VK_X -> {
+                        controller.adjustSubDelay(0.5)
+                        state.showToast("Subtítulos: %.1fs".format(controller.state.value.subDelaySec))
+                        true
+                    }
                     KeyEvent.VK_UP -> {
-                        controller.setVolume(controller.state.value.volume + 5)
+                        val nextVol = (controller.state.value.volume + 5).coerceIn(0, 150)
+                        controller.setVolume(nextVol)
+                        state.updatePlayerPrefs(volume = nextVol)
                         true
                     }
                     KeyEvent.VK_DOWN -> {
-                        controller.setVolume(controller.state.value.volume - 5)
+                        val nextVol = (controller.state.value.volume - 5).coerceIn(0, 150)
+                        controller.setVolume(nextVol)
+                        state.updatePlayerPrefs(volume = nextVol)
                         true
                     }
                     KeyEvent.VK_M -> {
@@ -618,6 +676,19 @@ private fun PlayerSessionContent(
                         pokeChrome()
                         controller.selectSubtitleTrack(id)
                     },
+                    onSubScaleChange = { scale ->
+                        pokeChrome()
+                        controller.setSubScale(scale)
+                        state.updatePlayerPrefs(subScale = scale)
+                    },
+                    onSubDelayDelta = { delta ->
+                        pokeChrome()
+                        controller.adjustSubDelay(delta)
+                    },
+                    onSubDelayReset = {
+                        pokeChrome()
+                        controller.setSubDelay(0.0)
+                    },
                     onLoadExternalSubtitle = {
                         pokeChrome()
                         val owner = SwingUtilities.getWindowAncestor(canvas) as? Frame
@@ -715,6 +786,49 @@ private fun PlayerSessionContent(
             }
         }
 
+        // Auto-Next Episode Countdown Banner above BottomDock (never overlapping Canvas)
+        val countdown = autoNextSeconds
+        if (countdown != null && nextEp != null) {
+            Surface(
+                color = Color(0xFF151722),
+                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val nextLabel = nextEp.name?.takeIf { it.isNotBlank() }
+                        ?: nextEp.episode?.let { "Episodio $it" }
+                        ?: "Siguiente episodio"
+                    Text(
+                        text = "Siguiente: $nextLabel en ${countdown}s...",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { autoNextCanceled = true }) {
+                            Text("Cancelar", color = Color.White, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = { switchToEpisode(nextEp) },
+                            colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = Color.White),
+                        ) {
+                            Icon(CloudStreamIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reproducir ahora", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = showChrome,
             enter = fadeIn(tween(150)) + expandVertically(tween(150)),
@@ -753,6 +867,11 @@ private fun PlayerSessionContent(
                     pokeChrome()
                     controller.seekRelative(delta)
                 },
+                onSkipIntro = {
+                    pokeChrome()
+                    controller.seekRelative(85)
+                    state.showToast("Intro saltada (+85s)")
+                },
                 onPrevEpisode = {
                     if (hasPrevEp) {
                         pokeChrome()
@@ -772,6 +891,7 @@ private fun PlayerSessionContent(
                 onVolumeChange = { vol ->
                     pokeChrome()
                     controller.setVolume(vol)
+                    state.updatePlayerPrefs(volume = vol)
                 },
                 onCycleSpeed = {
                     pokeChrome()
@@ -779,6 +899,7 @@ private fun PlayerSessionContent(
                     val idx = speeds.indexOfFirst { kotlin.math.abs(it - mpvState.speed) < 0.05 }
                     val next = speeds[(idx + 1) % speeds.size]
                     controller.setSpeed(next)
+                    state.updatePlayerPrefs(speed = next)
                 },
                 onCycleScaleMode = {
                     pokeChrome()
@@ -996,6 +1117,9 @@ private fun PlayerSideDrawer(
     onSelectLink: (ExtractorLink) -> Unit,
     onSelectAudio: (Int) -> Unit,
     onSelectSubtitle: (Int?) -> Unit,
+    onSubScaleChange: (Double) -> Unit,
+    onSubDelayDelta: (Double) -> Unit,
+    onSubDelayReset: () -> Unit,
     onLoadExternalSubtitle: () -> Unit,
     onSelectEpisode: (Episode) -> Unit,
 ) {
@@ -1189,6 +1313,35 @@ private fun PlayerSideDrawer(
                             if (track.selected) Icon(CloudStreamIcons.Check, contentDescription = null, tint = cs.primary, modifier = Modifier.size(16.dp))
                         }
                     }
+
+                    item(key = "subs_tuning") {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Tamaño de subtítulos", color = cs.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.7, 1.0, 1.3, 1.6).forEach { scale ->
+                                val selected = kotlin.math.abs(mpvState.subScale - scale) < 0.08
+                                DrawerTabChip(
+                                    label = "${"%.1f".format(scale)}x",
+                                    selected = selected,
+                                    onClick = { onSubScaleChange(scale) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Desfase: ${"%.1f".format(mpvState.subDelaySec)}s (teclas Z / X)",
+                            color = cs.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DrawerTabChip(label = "-0.5s", selected = false, onClick = { onSubDelayDelta(-0.5) })
+                            DrawerTabChip(label = "0.0s", selected = kotlin.math.abs(mpvState.subDelaySec) < 0.05, onClick = onSubDelayReset)
+                            DrawerTabChip(label = "+0.5s", selected = false, onClick = { onSubDelayDelta(0.5) })
+                        }
+                    }
                 }
             }
 
@@ -1347,6 +1500,7 @@ private fun PlayerBottomDock(
     onSeekFinished: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekRelative: (Int) -> Unit,
+    onSkipIntro: () -> Unit,
     onPrevEpisode: () -> Unit,
     onNextEpisode: () -> Unit,
     onToggleMute: () -> Unit,
@@ -1414,6 +1568,21 @@ private fun PlayerBottomDock(
                     }
                     IconButton(onClick = { onSeekRelative(skipSeconds) }, modifier = Modifier.size(34.dp).qaTag(state, "player_fwd10")) {
                         Icon(CloudStreamIcons.Forward10, contentDescription = "+${skipSeconds}s", tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                    Surface(
+                        color = Color(0xFF1D1E25),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        modifier = Modifier.clickable(onClick = onSkipIntro),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(CloudStreamIcons.FastForward, contentDescription = "Saltar intro", tint = cs.primary, modifier = Modifier.size(15.dp))
+                            Text("+85s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     if (hasPrevEpisode) {
                         IconButton(onClick = onPrevEpisode, modifier = Modifier.size(34.dp).qaTag(state, "player_prev_ep")) {

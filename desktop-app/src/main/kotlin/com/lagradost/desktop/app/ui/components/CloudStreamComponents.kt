@@ -1,5 +1,7 @@
 package com.lagradost.desktop.app.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.HorizontalScrollbar
 import androidx.compose.foundation.background
@@ -70,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -270,6 +273,10 @@ fun PosterCard(
     val cs = LocalCloudStreamColors.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val hoverScale by animateFloatAsState(
+        targetValue = if (hovered) 1.03f else 1f,
+        animationSpec = tween(durationMillis = 120),
+    )
 
     val anime = item as? AnimeSearchResponse
     val isDub = anime?.dubStatus?.contains(DubStatus.Dubbed) == true
@@ -285,6 +292,10 @@ fun PosterCard(
         modifier = modifier
             .then(if (widthDp != null) Modifier.width(widthDp.dp) else Modifier)
             .height(heightDp.dp)
+            .graphicsLayer {
+                scaleX = hoverScale
+                scaleY = hoverScale
+            }
             .clip(RoundedCornerShape(10.dp))
             .background(cs.surfaceContainer)
             .hoverable(interaction)
@@ -817,6 +828,8 @@ fun ProviderPickerDialog(
     onSelectAniList: (() -> Unit)? = null,
     isJkDirectorySelected: Boolean = false,
     onSelectJkDirectory: (() -> Unit)? = null,
+    isCinemetaSelected: Boolean = false,
+    onSelectCinemeta: (() -> Unit)? = null,
 ) {
     val cs = LocalCloudStreamColors.current
     var filter by remember { mutableStateOf("") }
@@ -831,6 +844,10 @@ fun ProviderPickerDialog(
     val showJkOption = remember(filter, onSelectJkDirectory) {
         onSelectJkDirectory != null && (filter.isBlank() ||
             "jkanime directorio latino filtros".contains(filter, ignoreCase = true))
+    }
+    val showCinemetaOption = remember(filter, onSelectCinemeta) {
+        onSelectCinemeta != null && (filter.isBlank() ||
+            "cine series peliculas cinemeta descubrir".contains(filter, ignoreCase = true))
     }
     val filtered = remember(providers, filter) {
         if (filter.isBlank()) providers else providers.filter { it.name.contains(filter, ignoreCase = true) }
@@ -850,7 +867,7 @@ fun ProviderPickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
-                if (filtered.isEmpty() && !showGeneralOption && !showAniListOption && !showJkOption) {
+                if (filtered.isEmpty() && !showGeneralOption && !showAniListOption && !showJkOption && !showCinemetaOption) {
                     Text(
                         "No hay proveedores activos. Instalá extensiones desde la pestaña Extensiones (ej. 'strr').",
                         color = cs.onSurfaceVariant,
@@ -879,6 +896,17 @@ fun ProviderPickerDialog(
                                 )
                             }
                         }
+                        if (showCinemetaOption && onSelectCinemeta != null) {
+                            item(key = "prov_cinemeta") {
+                                SpecialCatalogPickerRow(
+                                    title = "Cine & Series (Cinemeta)",
+                                    subtitle = "Películas y series por género, valoración y aleatorio",
+                                    icon = CloudStreamIcons.Movie,
+                                    selected = isCinemetaSelected,
+                                    onClick = { onSelectCinemeta(); onDismiss() },
+                                )
+                            }
+                        }
                         if (showJkOption && onSelectJkDirectory != null) {
                             item(key = "prov_jkdir") {
                                 SpecialCatalogPickerRow(
@@ -891,7 +919,7 @@ fun ProviderPickerDialog(
                             }
                         }
                         itemsIndexed(filtered, key = { idx, api -> "prov_${idx}_${api.name}" }) { _, api ->
-                            val selected = !isGeneralSelected && !isAniListSelected && !isJkDirectorySelected && api.name == selectedName
+                            val selected = !isGeneralSelected && !isAniListSelected && !isJkDirectorySelected && !isCinemetaSelected && api.name == selectedName
                             Surface(
                                 color = if (selected) cs.primary.copy(alpha = 0.2f) else cs.surfaceVariant,
                                 shape = RoundedCornerShape(8.dp),
@@ -1197,6 +1225,10 @@ fun DiscoveryPosterCard(
     val cs = LocalCloudStreamColors.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val hoverScale by animateFloatAsState(
+        targetValue = if (hovered) 1.03f else 1f,
+        animationSpec = tween(durationMillis = 120),
+    )
 
     val posterModel = rememberPosterModel(posterUrl, null)
     var imgFailed by remember(posterUrl) { mutableStateOf(false) }
@@ -1214,6 +1246,10 @@ fun DiscoveryPosterCard(
     Box(
         modifier = modifier
             .height(heightDp.dp)
+            .graphicsLayer {
+                scaleX = hoverScale
+                scaleY = hoverScale
+            }
             .clip(RoundedCornerShape(10.dp))
             .background(cs.surfaceContainer)
             .hoverable(interaction)

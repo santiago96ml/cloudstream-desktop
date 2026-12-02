@@ -584,6 +584,99 @@ class MpvAndProxyTest {
         }
     }
 
+    @Test
+    fun `LocalStreamProxy LRU eviction caps registeredSpecCount at maxSpecs and evicts oldest unaccessed entries`() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val srvPort = server.address.port
+        server.createContext("/ok") { ex ->
+            val body = "ok".toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+
+        val proxy = LocalStreamProxy(maxSpecs = 3)
+        proxy.start()
+        try {
+            val http = OkHttpClient()
+            val url1 = proxy.register(ProxiedStreamSpec(url = "http://127.0.0.1:$srvPort/ok?id=1"))
+            val url2 = proxy.register(ProxiedStreamSpec(url = "http://127.0.0.1:$srvPort/ok?id=2"))
+            val url3 = proxy.register(ProxiedStreamSpec(url = "http://127.0.0.1:$srvPort/ok?id=3"))
+            assertEquals(3, proxy.registeredSpecCount())
+
+            // Access url1 so it becomes the most recently used entry; url2 becomes the oldest unaccessed.
+            http.newCall(Request.Builder().url(url1).build()).execute().use { r ->
+                assertEquals(200, r.code)
+            }
+
+            val url4 = proxy.register(ProxiedStreamSpec(url = "http://127.0.0.1:$srvPort/ok?id=4"))
+            val url5 = proxy.register(ProxiedStreamSpec(url = "http://127.0.0.1:$srvPort/ok?id=5"))
+            assertEquals(3, proxy.registeredSpecCount())
+
+            // Oldest unaccessed entries (url2, url3) were evicted.
+            http.newCall(Request.Builder().url(url2).build()).execute().use { r ->
+                assertEquals(404, r.code)
+            }
+            http.newCall(Request.Builder().url(url3).build()).execute().use { r ->
+                assertEquals(404, r.code)
+            }
+
+            // Accessed url1 and newer url4, url5 remain registered.
+            listOf(url1, url4, url5).forEach { activeUrl ->
+                http.newCall(Request.Builder().url(activeUrl).build()).execute().use { r ->
+                    assertEquals(200, r.code)
+                }
+            }
+        } finally {
+            proxy.stop()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `MpvController initializes volume speed and subScale with proper clamping and updates subtitle controls`() {
+        val clampedHigh = MpvController(
+            hardwareDecode = false,
+            initialVolume = 200,
+            initialSpeed = 5.0,
+            initialSubScale = 0.1,
+        )
+        assertEquals(150, clampedHigh.state.value.volume)
+        assertEquals(3.0, clampedHigh.state.value.speed)
+        assertEquals(0.4, clampedHigh.state.value.subScale)
+
+        val clampedLow = MpvController(
+            hardwareDecode = false,
+            initialVolume = -25,
+            initialSpeed = 0.05,
+            initialSubScale = 4.5,
+        )
+        assertEquals(0, clampedLow.state.value.volume)
+        assertEquals(0.25, clampedLow.state.value.speed)
+        assertEquals(2.5, clampedLow.state.value.subScale)
+
+        try {
+            clampedHigh.initialize(videoSurface = null, headlessNullVo = true)
+            assertEquals(150, clampedHigh.state.value.volume)
+            assertEquals(3.0, clampedHigh.state.value.speed)
+            assertEquals(0.4, clampedHigh.state.value.subScale)
+
+            clampedHigh.setSubScale(1.75)
+            assertEquals(1.75, clampedHigh.state.value.subScale)
+            clampedHigh.setSubScale(10.0)
+            assertEquals(2.5, clampedHigh.state.value.subScale)
+
+            clampedHigh.setSubDelay(1.5)
+            assertEquals(1.5, clampedHigh.state.value.subDelaySec)
+            clampedHigh.adjustSubDelay(-2.0)
+            assertEquals(-0.5, clampedHigh.state.value.subDelaySec)
+            clampedHigh.setSubDelay(-25.0)
+            assertEquals(-10.0, clampedHigh.state.value.subDelaySec)
+        } finally {
+            clampedHigh.dispose()
+        }
+    }
+
     private fun awaitCondition(timeoutMs: Long, description: String, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {

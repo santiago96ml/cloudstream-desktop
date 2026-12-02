@@ -60,6 +60,8 @@ data class PlayerUiState(
     val volume: Int = 100,
     val isMuted: Boolean = false,
     val speed: Double = 1.0,
+    val subScale: Double = 1.0,
+    val subDelaySec: Double = 0.0,
     val scaleMode: VideoScaleMode = VideoScaleMode.FILL,
     val audioTracks: List<MpvTrackInfo> = emptyList(),
     val subtitleTracks: List<MpvTrackInfo> = emptyList(),
@@ -76,6 +78,9 @@ data class PlayerUiState(
 class MpvController(
     private val hardwareDecode: Boolean = true,
     initialScaleMode: VideoScaleMode = VideoScaleMode.FILL,
+    initialVolume: Int = 100,
+    initialSpeed: Double = 1.0,
+    initialSubScale: Double = 1.0,
 ) {
     private val mpvLock = Any()
     private var lib: MpvLibrary? = null
@@ -85,6 +90,15 @@ class MpvController(
 
     @Volatile
     private var currentScaleMode: VideoScaleMode = initialScaleMode
+
+    @Volatile
+    private var currentVolume: Int = initialVolume.coerceIn(0, 150)
+
+    @Volatile
+    private var currentSpeed: Double = initialSpeed.coerceIn(0.25, 3.0)
+
+    @Volatile
+    private var currentSubScale: Double = initialSubScale.coerceIn(0.4, 2.5)
 
     @Volatile
     private var pendingResumeMs: Long = 0L
@@ -105,7 +119,14 @@ class MpvController(
     var onEofReached: (() -> Unit)? = null
     var onLogMessage: ((level: String, prefix: String, text: String) -> Unit)? = null
 
-    private val _state = MutableStateFlow(PlayerUiState(scaleMode = initialScaleMode))
+    private val _state = MutableStateFlow(
+        PlayerUiState(
+            scaleMode = initialScaleMode,
+            volume = currentVolume,
+            speed = currentSpeed,
+            subScale = currentSubScale,
+        )
+    )
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     @Synchronized
@@ -143,6 +164,11 @@ class MpvController(
         mpv.mpv_set_option_string(ptr, "cache", "yes")
         mpv.mpv_set_option_string(ptr, "demuxer-max-bytes", "150MiB")
         mpv.mpv_set_option_string(ptr, "sub-auto", "fuzzy")
+        mpv.mpv_set_option_string(ptr, "hr-seek", "yes")
+        mpv.mpv_set_option_string(ptr, "hr-seek-framedrop", "yes")
+        mpv.mpv_set_option_string(ptr, "volume", currentVolume.toString())
+        mpv.mpv_set_option_string(ptr, "speed", "%.2f".format(Locale.US, currentSpeed))
+        mpv.mpv_set_option_string(ptr, "sub-scale", "%.2f".format(Locale.US, currentSubScale))
         mpv.mpv_set_option_string(ptr, "demuxer-lavf-o", "allowed_extensions=ALL")
         mpv.mpv_set_option_string(ptr, "tls-verify", "no")
         mpv.mpv_set_option_string(ptr, "network-timeout", "25")
@@ -235,7 +261,7 @@ class MpvController(
             seekHoldTargetMs = clampedMs
             seekHoldUntilMs = System.currentTimeMillis() + 650L
             val sec = clampedMs / 1000.0
-            mpv.mpv_command_async(ptr, 2L, arrayOf("seek", "%.2f".format(Locale.US, sec), "absolute", null))
+            mpv.mpv_command_async(ptr, 2L, arrayOf("seek", "%.2f".format(Locale.US, sec), "absolute+exact", null))
             _state.update { prev ->
                 val target = if (prev.durationMs > 0L) clampedMs.coerceIn(0L, prev.durationMs) else clampedMs
                 prev.copy(positionMs = target, eofReached = false)
@@ -250,7 +276,7 @@ class MpvController(
             val target = if (prevState.durationMs > 0L) raw.coerceIn(0L, prevState.durationMs) else raw.coerceAtLeast(0L)
             seekHoldTargetMs = target
             seekHoldUntilMs = System.currentTimeMillis() + 650L
-            mpv.mpv_command_async(ptr, 3L, arrayOf("seek", deltaSeconds.toString(), "relative", null))
+            mpv.mpv_command_async(ptr, 3L, arrayOf("seek", deltaSeconds.toString(), "relative+exact", null))
             _state.update { prev ->
                 prev.copy(positionMs = target)
             }
@@ -259,6 +285,7 @@ class MpvController(
 
     fun setVolume(vol: Int) {
         val clamped = vol.coerceIn(0, 150)
+        currentVolume = clamped
         withMpv { mpv, ptr ->
             mpv.mpv_set_property_string(ptr, "volume", clamped.toString())
             _state.update { it.copy(volume = clamped) }
@@ -275,10 +302,32 @@ class MpvController(
 
     fun setSpeed(rate: Double) {
         val clamped = rate.coerceIn(0.25, 3.0)
+        currentSpeed = clamped
         withMpv { mpv, ptr ->
             mpv.mpv_set_property_string(ptr, "speed", "%.2f".format(Locale.US, clamped))
             _state.update { it.copy(speed = clamped) }
         }
+    }
+
+    fun setSubScale(scale: Double) {
+        val clamped = scale.coerceIn(0.4, 2.5)
+        currentSubScale = clamped
+        withMpv { mpv, ptr ->
+            mpv.mpv_set_property_string(ptr, "sub-scale", "%.2f".format(Locale.US, clamped))
+            _state.update { it.copy(subScale = clamped) }
+        }
+    }
+
+    fun setSubDelay(delaySec: Double) {
+        val clamped = delaySec.coerceIn(-10.0, 10.0)
+        withMpv { mpv, ptr ->
+            mpv.mpv_set_property_string(ptr, "sub-delay", "%.2f".format(Locale.US, clamped))
+            _state.update { it.copy(subDelaySec = clamped) }
+        }
+    }
+
+    fun adjustSubDelay(deltaSec: Double) {
+        setSubDelay(_state.value.subDelaySec + deltaSec)
     }
 
     fun setVideoScaleMode(mode: VideoScaleMode) {

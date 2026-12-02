@@ -36,7 +36,6 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.InflaterInputStream
@@ -58,8 +57,13 @@ data class ProxiedStreamSpec(
  */
 class LocalStreamProxy(
     private val clientProvider: (() -> OkHttpClient)? = null,
+    private val maxSpecs: Int = 64,
 ) {
-    private val specs = ConcurrentHashMap<String, ProxiedStreamSpec>()
+    private val specsLock = Any()
+    private val specs = object : LinkedHashMap<String, ProxiedStreamSpec>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ProxiedStreamSpec>?): Boolean =
+            size > maxSpecs
+    }
     private val defaultClient: OkHttpClient by lazy { buildDefaultPermissiveClient() }
 
     @Volatile
@@ -129,7 +133,7 @@ class LocalStreamProxy(
 
     private suspend fun handleStreamRequest(call: ApplicationCall, isHead: Boolean) {
         val token = call.parameters["token"]
-        val spec = token?.let { specs[it] }
+        val spec = token?.let { synchronized(specsLock) { specs[it] } }
         if (token == null || spec == null) {
             call.respondText("Stream token not found", status = HttpStatusCode.NotFound)
             return
@@ -367,7 +371,9 @@ class LocalStreamProxy(
     fun register(spec: ProxiedStreamSpec): String {
         if (server == null) start()
         val token = UUID.randomUUID().toString().replace("-", "")
-        specs[token] = spec
+        synchronized(specsLock) {
+            specs[token] = spec
+        }
         val isM3u8 = spec.isM3u8Hint || spec.url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
         return if (isM3u8) {
             "http://127.0.0.1:$port/stream/$token/master.m3u8"
@@ -377,13 +383,19 @@ class LocalStreamProxy(
     }
 
     fun unregister(token: String) {
-        specs.remove(token)
+        synchronized(specsLock) {
+            specs.remove(token)
+        }
     }
+
+    internal fun registeredSpecCount(): Int = synchronized(specsLock) { specs.size }
 
     fun stop() {
         runCatching { server?.stop(200, 500) }
         server = null
-        specs.clear()
+        synchronized(specsLock) {
+            specs.clear()
+        }
     }
 
     companion object {

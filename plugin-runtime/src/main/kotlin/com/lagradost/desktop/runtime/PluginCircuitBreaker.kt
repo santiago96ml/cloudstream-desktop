@@ -21,6 +21,23 @@ sealed class PluginCallResult<out T> {
     data class Failure(val errorMessage: String, val circuitOpen: Boolean = false) : PluginCallResult<Nothing>()
 }
 
+data class ProviderHealthStats(
+    val providerName: String,
+    val successCount: Int = 0,
+    val failureCount: Int = 0,
+    val lastLatencyMs: Long? = null,
+    val avgLatencyMs: Long? = null,
+    val lastError: String? = null,
+    val circuitOpen: Boolean = false,
+) {
+    val statusLabel: String
+        get() = when {
+            circuitOpen || (failureCount > 0 && successCount == 0) -> "Caído"
+            (avgLatencyMs ?: 0L) >= 4_500L -> "Lento"
+            else -> "OK"
+        }
+}
+
 /**
  * Per-provider circuit breaker preventing misbehaving plugins from stalling or crashing the UI.
  */
@@ -84,8 +101,51 @@ class SafePluginInvoker(
     var searchTimeoutMs: Long = 8_000L
 
     private val nonSearchableProviders = ConcurrentHashMap.newKeySet<String>()
+    private val healthStats = ConcurrentHashMap<String, ProviderHealthStats>()
 
     fun isNonSearchable(providerName: String): Boolean = providerName in nonSearchableProviders
+
+    fun healthSnapshot(): Map<String, ProviderHealthStats> =
+        healthStats.entries.associate { (k, v) ->
+            k to v.copy(circuitOpen = breaker.isOpen(k))
+        }
+
+    fun resetHealth(providerName: String) {
+        healthStats.remove(providerName)
+        breaker.reset(providerName)
+    }
+
+    private fun recordHealthSuccess(providerName: String, elapsedMs: Long) {
+        healthStats.compute(providerName) { _, prev ->
+            val nextSuccess = (prev?.successCount ?: 0) + 1
+            val nextAvg = prev?.avgLatencyMs?.let { prevAvg ->
+                (prevAvg * prev.successCount + elapsedMs) / nextSuccess
+            } ?: elapsedMs
+            ProviderHealthStats(
+                providerName = providerName,
+                successCount = nextSuccess,
+                failureCount = prev?.failureCount ?: 0,
+                lastLatencyMs = elapsedMs,
+                avgLatencyMs = nextAvg,
+                lastError = null,
+                circuitOpen = false,
+            )
+        }
+    }
+
+    private fun recordHealthFailure(providerName: String, errorMessage: String, circuitOpen: Boolean) {
+        healthStats.compute(providerName) { _, prev ->
+            ProviderHealthStats(
+                providerName = providerName,
+                successCount = prev?.successCount ?: 0,
+                failureCount = (prev?.failureCount ?: 0) + 1,
+                lastLatencyMs = prev?.lastLatencyMs,
+                avgLatencyMs = prev?.avgLatencyMs,
+                lastError = errorMessage,
+                circuitOpen = circuitOpen,
+            )
+        }
+    }
 
     suspend fun <T> invoke(
         providerName: String,
@@ -122,13 +182,17 @@ class SafePluginInvoker(
             } else {
                 withContext(Dispatchers.IO) { block() }
             }
+            val elapsedMs = System.currentTimeMillis() - start
             breaker.recordSuccess(providerName)
-            PluginCallResult.Success(value, System.currentTimeMillis() - start)
+            recordHealthSuccess(providerName, elapsedMs)
+            PluginCallResult.Success(value, elapsedMs)
         } catch (_: TimeoutCancellationException) {
             val msg = "Tiempo de espera agotado (${timeoutLabelMs / 1000}s)"
             Log.w(TAG, "[$providerName::$operation] $msg")
             breaker.recordFailure(providerName, msg)
-            PluginCallResult.Failure(errorMessage = msg, circuitOpen = breaker.isOpen(providerName))
+            val open = breaker.isOpen(providerName)
+            recordHealthFailure(providerName, msg, open)
+            PluginCallResult.Failure(errorMessage = msg, circuitOpen = open)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -139,7 +203,9 @@ class SafePluginInvoker(
                 Log.e(TAG, "[$providerName::$operation] $msg", t)
             }
             breaker.recordFailure(providerName, msg)
-            PluginCallResult.Failure(errorMessage = msg, circuitOpen = breaker.isOpen(providerName))
+            val open = breaker.isOpen(providerName)
+            recordHealthFailure(providerName, msg, open)
+            PluginCallResult.Failure(errorMessage = msg, circuitOpen = open)
         }
     }
 
