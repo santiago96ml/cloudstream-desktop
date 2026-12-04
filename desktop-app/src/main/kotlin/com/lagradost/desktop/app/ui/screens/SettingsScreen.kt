@@ -44,7 +44,10 @@ import com.lagradost.desktop.app.theme.DesktopThemeMode
 import com.lagradost.desktop.app.theme.LocalCloudStreamColors
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
 import com.lagradost.desktop.app.ui.components.DesktopVerticalScrollbar
+import com.lagradost.desktop.player.AudioIsolationMode
+import com.lagradost.desktop.player.AudioSurroundMode
 import com.lagradost.desktop.player.VideoScaleMode
+import com.lagradost.desktop.player.WindowsAudioBridge
 import com.lagradost.desktop.runtime.DnsProvider
 import com.lagradost.desktop.storage.DesktopPaths
 import java.awt.Desktop
@@ -217,6 +220,133 @@ fun SettingsScreen(state: DesktopAppState) {
             }
         }
 
+        // Audio, Bluetooth Headphones & Accessibility
+        item(key = "audio_accessibility") {
+            SettingsCard("Audio, Auriculares Bluetooth y Accesibilidad") {
+                val detectedHeadphones = state.detectedHeadphoneName
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            CloudStreamIcons.Headphones,
+                            contentDescription = null,
+                            tint = if (detectedHeadphones != null) cs.primary else cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (detectedHeadphones != null) {
+                                "Conectados: $detectedHeadphones"
+                            } else {
+                                "Sin auriculares Bluetooth activos detectados"
+                            },
+                            color = if (detectedHeadphones != null) cs.primary else cs.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            fontWeight = if (detectedHeadphones != null) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { state.refreshDetectedHeadphones() },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            CloudStreamIcons.Refresh,
+                            contentDescription = null,
+                            tint = cs.onBackground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Detectar", color = cs.onBackground, fontSize = 12.sp)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                SettingsSwitchRow(
+                    title = "Modo inmersivo automático con auriculares",
+                    subtitle = "Activa envolvente 3D y enfoque vocal automáticamente al detectar auriculares Bluetooth",
+                    checked = state.autoHeadphoneImmersiveMode,
+                    onCheckedChange = { checked ->
+                        state.updateAudioAccessibilityPrefs(autoHeadphoneImmersive = checked)
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "Barra de volumen accesible y amplificador (hasta 200%)",
+                    subtitle = "Botones grandes ±5%, indicador visual y boost seguro con limitador",
+                    checked = state.accessibleVolumeBarEnabled,
+                    onCheckedChange = { checked ->
+                        state.updateAudioAccessibilityPrefs(accessibleVolumeBar = checked)
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "Aislar sonido (atenuar otras apps de Windows al reproducir)",
+                    subtitle = "Baja o silencia el resto de aplicaciones en Windows mientras reproducís y las restaura al pausar/salir",
+                    checked = state.muteOtherAppsOnPlay,
+                    onCheckedChange = { checked ->
+                        state.updateAudioAccessibilityPrefs(muteOtherApps = checked)
+                    },
+                )
+                Spacer(Modifier.height(4.dp))
+                Text("Sonido envolvente predeterminado", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AudioSurroundMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.audioSurroundMode == mode,
+                            onClick = { state.updateAudioAccessibilityPrefs(surroundMode = mode, showFeedback = true) },
+                            label = { Text(mode.shortLabel) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primary,
+                                selectedLabelColor = Color.White,
+                            ),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Aislamiento de sonido predeterminado", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AudioIsolationMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.audioIsolationMode == mode,
+                            onClick = { state.updateAudioAccessibilityPrefs(isolationMode = mode, showFeedback = true) },
+                            label = { Text(mode.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primary,
+                                selectedLabelColor = Color.White,
+                            ),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { WindowsAudioBridge.openWindowsVolumeMixer() }) {
+                        Icon(
+                            CloudStreamIcons.VolumeUp,
+                            contentDescription = null,
+                            tint = cs.onBackground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mezclador por app (Windows)", color = cs.onBackground)
+                    }
+                    OutlinedButton(onClick = { WindowsAudioBridge.openWindowsSpatialSoundSettings() }) {
+                        Icon(
+                            CloudStreamIcons.SurroundSound,
+                            contentDescription = null,
+                            tint = cs.onBackground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sonido espacial (Windows Sonic)", color = cs.onBackground)
+                    }
+                }
+            }
+        }
+
         // Series, Anime & Search
         item(key = "series_search") {
             SettingsCard("Series, Anime y Búsqueda") {
@@ -358,6 +488,31 @@ fun SettingsScreen(state: DesktopAppState) {
         DesktopVerticalScrollbar(
             listState = listState,
             modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val cs = LocalCloudStreamColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = cs.onBackground, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = cs.onSurfaceVariant, fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
         )
     }
 }

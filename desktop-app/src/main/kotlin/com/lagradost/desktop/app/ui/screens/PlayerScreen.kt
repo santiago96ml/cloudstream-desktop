@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,13 +74,22 @@ import com.lagradost.desktop.app.qaTag
 import com.lagradost.desktop.app.state.DesktopAppState
 import com.lagradost.desktop.app.state.ScreenRoute
 import com.lagradost.desktop.app.theme.LocalCloudStreamColors
+import com.lagradost.desktop.app.ui.components.AccessibleVolumeControlBar
+import com.lagradost.desktop.app.ui.components.AccessibleVolumeHudOverlay
 import com.lagradost.desktop.app.ui.components.CloudStreamIcons
 import com.lagradost.desktop.app.ui.components.formatTimeMs
+import com.lagradost.desktop.player.AudioIsolationMode
+import com.lagradost.desktop.player.AudioSurroundMode
 import com.lagradost.desktop.player.MpvController
 import com.lagradost.desktop.player.PlayerUiState
 import com.lagradost.desktop.player.VideoScaleMode
+import com.lagradost.desktop.player.WindowsAudioBridge
 import com.lagradost.desktop.runtime.RuntimeLogBuffer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Canvas
 import java.awt.Cursor
 import java.awt.FileDialog
@@ -148,12 +160,68 @@ private fun PlayerSessionContent(
             initialVolume = state.playerVolume,
             initialSpeed = state.playerSpeed,
             initialSubScale = state.playerSubScale,
+            initialSurroundMode = state.audioSurroundMode,
+            initialIsolationMode = state.audioIsolationMode,
         )
     }
     val mpvState by controller.state.collectAsState()
     val links by route.linksFlow.collectAsState()
     val subs by route.subsFlow.collectAsState()
     val isExtracting by route.isExtractingFlow.collectAsState()
+
+    var showVolumeOsd by remember { mutableStateOf(false) }
+    var volumeOsdTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(volumeOsdTick) {
+        if (volumeOsdTick > 0) {
+            showVolumeOsd = true
+            delay(1600L)
+            showVolumeOsd = false
+        }
+    }
+
+    fun triggerVolumeOsd() {
+        volumeOsdTick += 1
+    }
+
+    fun applyVolume(targetVolume: Int) {
+        val clamped = targetVolume.coerceIn(0, 200)
+        controller.setVolume(clamped)
+        state.updatePlayerPrefs(volume = clamped)
+        triggerVolumeOsd()
+    }
+
+    LaunchedEffect(Unit) {
+        val detected = withContext(Dispatchers.IO) {
+            WindowsAudioBridge.detectActiveHeadphones()
+        }
+        state.detectedHeadphoneName = detected?.name
+        if (detected != null && state.autoHeadphoneImmersiveMode) {
+            var appliedAutoProfile = false
+            if (controller.state.value.surroundMode == AudioSurroundMode.OFF) {
+                controller.setSurroundMode(AudioSurroundMode.HEADPHONE_SURROUND)
+                appliedAutoProfile = true
+            }
+            if (controller.state.value.isolationMode == AudioIsolationMode.OFF) {
+                controller.setIsolationMode(AudioIsolationMode.VOICE_FOCUS)
+                appliedAutoProfile = true
+            }
+            if (appliedAutoProfile) {
+                triggerVolumeOsd()
+                state.showToast("Modo Auriculares (${detected.name}): Envolvente 3D + Aislamiento vocal")
+            }
+        }
+    }
+
+    LaunchedEffect(mpvState.isolationMode, mpvState.isPaused, state.muteOtherAppsOnPlay) {
+        val shouldIsolate = state.muteOtherAppsOnPlay &&
+            mpvState.isolationMode != AudioIsolationMode.OFF &&
+            !mpvState.isPaused
+        val duckPercent = mpvState.isolationMode.duckOtherAppsPercent
+        withContext(Dispatchers.IO) {
+            WindowsAudioBridge.setOtherAppsIsolated(shouldIsolate, duckPercent)
+        }
+    }
 
     LaunchedEffect(state.videoScaleMode) {
         controller.setVideoScaleMode(state.videoScaleMode)
@@ -447,19 +515,16 @@ private fun PlayerSessionContent(
                         true
                     }
                     KeyEvent.VK_UP -> {
-                        val nextVol = (controller.state.value.volume + 5).coerceIn(0, 150)
-                        controller.setVolume(nextVol)
-                        state.updatePlayerPrefs(volume = nextVol)
+                        applyVolume(controller.state.value.volume + 5)
                         true
                     }
                     KeyEvent.VK_DOWN -> {
-                        val nextVol = (controller.state.value.volume - 5).coerceIn(0, 150)
-                        controller.setVolume(nextVol)
-                        state.updatePlayerPrefs(volume = nextVol)
+                        applyVolume(controller.state.value.volume - 5)
                         true
                     }
                     KeyEvent.VK_M -> {
                         controller.toggleMute()
+                        triggerVolumeOsd()
                         true
                     }
                     KeyEvent.VK_F -> {
@@ -534,8 +599,9 @@ private fun PlayerSessionContent(
         val motionAdapter = object : MouseMotionAdapter() {
             override fun mouseMoved(e: MouseEvent?) = pokeChrome(force = false)
         }
-        val wheelListener = MouseWheelListener {
-            pokeChrome(force = true)
+        val wheelListener = MouseWheelListener { ev ->
+            val step = if (ev.wheelRotation < 0) 5 else -5
+            applyVolume(controller.state.value.volume + step)
         }
         val mouseAdapter = object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
@@ -577,6 +643,9 @@ private fun PlayerSessionContent(
             canvas.removeMouseListener(mouseAdapter)
             controller.onLogMessage = null
             controller.dispose()
+            CoroutineScope(Dispatchers.IO).launch {
+                WindowsAudioBridge.restoreAllApps()
+            }
 
             state.currentPlayerSidePanel = "NONE"
             state.qaMpvInitialized = false
@@ -610,6 +679,8 @@ private fun PlayerSessionContent(
                 linksCount = links.size,
                 isExtracting = isExtracting,
                 isBuffering = mpvState.isBuffering,
+                surroundMode = mpvState.surroundMode,
+                isolationMode = mpvState.isolationMode,
                 sidePanel = sidePanel,
                 isFullscreen = isFullscreen,
                 onBack = {
@@ -632,7 +703,7 @@ private fun PlayerSessionContent(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            // Video surface box: ONLY SwingPanel inside so nothing is occluded by heavyweight Canvas
+            // Video surface box: SwingPanel + lightweight AccessibleVolumeHudOverlay
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -642,6 +713,17 @@ private fun PlayerSessionContent(
                 SwingPanel(
                     factory = { canvas },
                     modifier = Modifier.fillMaxSize(),
+                )
+                AccessibleVolumeHudOverlay(
+                    visible = showVolumeOsd,
+                    volumePercent = mpvState.volume,
+                    isMuted = mpvState.isMuted,
+                    surroundLabel = mpvState.surroundMode.takeIf { it != AudioSurroundMode.OFF }?.shortLabel,
+                    isolationLabel = mpvState.isolationMode.takeIf { it != AudioIsolationMode.OFF }?.shortLabel,
+                    headphoneName = state.detectedHeadphoneName,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (showChrome) 68.dp else 20.dp),
                 )
             }
 
@@ -671,6 +753,30 @@ private fun PlayerSessionContent(
                     onSelectAudio = { id ->
                         pokeChrome()
                         controller.selectAudioTrack(id)
+                    },
+                    onSelectSurroundMode = { mode ->
+                        pokeChrome()
+                        controller.setSurroundMode(mode)
+                        state.updateAudioAccessibilityPrefs(surroundMode = mode)
+                        triggerVolumeOsd()
+                    },
+                    onSelectIsolationMode = { mode ->
+                        pokeChrome()
+                        controller.setIsolationMode(mode)
+                        state.updateAudioAccessibilityPrefs(isolationMode = mode)
+                        triggerVolumeOsd()
+                    },
+                    onToggleMuteOtherApps = { enabled ->
+                        pokeChrome()
+                        state.updateAudioAccessibilityPrefs(muteOtherApps = enabled)
+                    },
+                    onToggleAccessibleVolumeBar = { enabled ->
+                        pokeChrome()
+                        state.updateAudioAccessibilityPrefs(accessibleVolumeBar = enabled)
+                    },
+                    onSelectVolumePreset = { vol ->
+                        pokeChrome()
+                        applyVolume(vol)
                     },
                     onSelectSubtitle = { id ->
                         pokeChrome()
@@ -887,11 +993,11 @@ private fun PlayerSessionContent(
                 onToggleMute = {
                     pokeChrome()
                     controller.toggleMute()
+                    triggerVolumeOsd()
                 },
                 onVolumeChange = { vol ->
                     pokeChrome()
-                    controller.setVolume(vol)
-                    state.updatePlayerPrefs(volume = vol)
+                    applyVolume(vol)
                 },
                 onCycleSpeed = {
                     pokeChrome()
@@ -924,6 +1030,8 @@ private fun PlayerTopBar(
     linksCount: Int,
     isExtracting: Boolean,
     isBuffering: Boolean,
+    surroundMode: AudioSurroundMode,
+    isolationMode: AudioIsolationMode,
     sidePanel: PlayerSidePanel,
     isFullscreen: Boolean,
     onBack: () -> Unit,
@@ -1048,6 +1156,18 @@ private fun PlayerTopBar(
                         onClick = { onTogglePanel(PlayerSidePanel.SOURCES) },
                     )
                 }
+                val hasHeadphones = !state.detectedHeadphoneName.isNullOrBlank()
+                val hasActiveAudioProfile = surroundMode != AudioSurroundMode.OFF || isolationMode != AudioIsolationMode.OFF
+                TopActionPill(
+                    label = "Audio / 3D",
+                    active = sidePanel == PlayerSidePanel.AUDIO_SUBS || hasActiveAudioProfile,
+                    icon = when {
+                        hasHeadphones -> CloudStreamIcons.Headphones
+                        surroundMode != AudioSurroundMode.OFF -> CloudStreamIcons.SurroundSound
+                        else -> CloudStreamIcons.GraphicEq
+                    },
+                    onClick = { onTogglePanel(PlayerSidePanel.AUDIO_SUBS) },
+                )
                 TopActionPill(
                     label = "Audio/Sub",
                     active = sidePanel == PlayerSidePanel.AUDIO_SUBS,
@@ -1103,6 +1223,7 @@ private fun TopActionPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerSideDrawer(
     state: DesktopAppState,
@@ -1116,6 +1237,11 @@ private fun PlayerSideDrawer(
     onClose: () -> Unit,
     onSelectLink: (ExtractorLink) -> Unit,
     onSelectAudio: (Int) -> Unit,
+    onSelectSurroundMode: (AudioSurroundMode) -> Unit,
+    onSelectIsolationMode: (AudioIsolationMode) -> Unit,
+    onToggleMuteOtherApps: (Boolean) -> Unit,
+    onToggleAccessibleVolumeBar: (Boolean) -> Unit,
+    onSelectVolumePreset: (Int) -> Unit,
     onSelectSubtitle: (Int?) -> Unit,
     onSubScaleChange: (Double) -> Unit,
     onSubDelayDelta: (Double) -> Unit,
@@ -1266,6 +1392,111 @@ private fun PlayerSideDrawer(
                             ) {
                                 Text(track.displayLabel(), color = Color.White, fontSize = 13.sp)
                                 if (track.selected) Icon(CloudStreamIcons.Check, contentDescription = null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+
+                    item(key = "audio_surround") {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = buildString {
+                                append("Sonido Envolvente (Auriculares)")
+                                state.detectedHeadphoneName?.takeIf { it.isNotBlank() }?.let {
+                                    append(" · $it")
+                                }
+                            },
+                            color = cs.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AudioSurroundMode.entries.forEach { mode ->
+                                DrawerTabChip(
+                                    label = mode.shortLabel,
+                                    selected = mpvState.surroundMode == mode,
+                                    onClick = { onSelectSurroundMode(mode) },
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "audio_isolation") {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Aislamiento de Sonido", color = cs.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AudioIsolationMode.entries.forEach { mode ->
+                                DrawerTabChip(
+                                    label = mode.shortLabel,
+                                    selected = mpvState.isolationMode == mode,
+                                    onClick = { onSelectIsolationMode(mode) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        DrawerToggleRow(
+                            label = "Atenuar otras apps de Windows",
+                            checked = state.muteOtherAppsOnPlay,
+                            onCheckedChange = onToggleMuteOtherApps,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Optimizado para auriculares Bluetooth sin ANC físico (ej. Redmi Buds 6 Play): enfoca diálogos y atenúa otras apps.",
+                            color = cs.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                        )
+                    }
+
+                    item(key = "audio_volume_mixer") {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Volumen Accesible y Mezclador", color = cs.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        DrawerToggleRow(
+                            label = "Barra accesible ±5% y boost",
+                            checked = state.accessibleVolumeBarEnabled,
+                            onCheckedChange = onToggleAccessibleVolumeBar,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(50, 100, 135, 170, 200).forEach { preset ->
+                                DrawerTabChip(
+                                    label = "$preset%",
+                                    selected = kotlin.math.abs(mpvState.volume - preset) <= 2,
+                                    onClick = { onSelectVolumePreset(preset) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { WindowsAudioBridge.openWindowsVolumeMixer() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("Mezclador Windows", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            OutlinedButton(
+                                onClick = { WindowsAudioBridge.openWindowsSpatialSoundSettings() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("Windows Sonic", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -1465,6 +1696,36 @@ private fun PlayerSideDrawer(
 }
 
 @Composable
+private fun DrawerToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF1F2028))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
 private fun DrawerTabChip(
     label: String,
     selected: Boolean,
@@ -1619,24 +1880,12 @@ private fun PlayerBottomDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    IconButton(onClick = onToggleMute, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            if (mpvState.isMuted || mpvState.volume == 0) CloudStreamIcons.VolumeOff else CloudStreamIcons.VolumeUp,
-                            contentDescription = "Silenciar",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Slider(
-                        value = (mpvState.volume.toFloat() / 100f).coerceIn(0f, 1.5f),
-                        valueRange = 0f..1f,
-                        onValueChange = { onVolumeChange((it * 100f).toInt()) },
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color.White,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                        ),
-                        modifier = Modifier.width(100.dp).height(20.dp),
+                    AccessibleVolumeControlBar(
+                        volumePercent = mpvState.volume,
+                        isMuted = mpvState.isMuted,
+                        accessibleMode = state.accessibleVolumeBarEnabled,
+                        onToggleMute = onToggleMute,
+                        onVolumeChange = onVolumeChange,
                     )
                     Surface(
                         color = Color(0xFF1D1E25),

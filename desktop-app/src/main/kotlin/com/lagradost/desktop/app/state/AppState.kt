@@ -53,10 +53,13 @@ import com.lagradost.desktop.app.catalog.LibraryEpisodeChecker
 import com.lagradost.desktop.app.catalog.NewEpisodeAlert
 import com.lagradost.desktop.app.theme.DesktopAccentColor
 import com.lagradost.desktop.app.theme.DesktopThemeMode
+import com.lagradost.desktop.player.AudioIsolationMode
+import com.lagradost.desktop.player.AudioSurroundMode
 import com.lagradost.desktop.player.LocalStreamProxy
 import com.lagradost.desktop.player.NativeDownloadManager
 import com.lagradost.desktop.player.ProxiedStreamSpec
 import com.lagradost.desktop.player.VideoScaleMode
+import com.lagradost.desktop.player.WindowsAudioBridge
 import com.lagradost.desktop.runtime.DesktopNetworkInit
 import com.lagradost.desktop.runtime.DesktopPluginManager
 import com.lagradost.desktop.runtime.DnsProvider
@@ -255,6 +258,12 @@ class DesktopAppState(
     var playerSpeed by mutableStateOf(1.0)
     var playerSubScale by mutableStateOf(1.0)
     var videoScaleMode by mutableStateOf(VideoScaleMode.FILL)
+    var audioSurroundMode by mutableStateOf(AudioSurroundMode.OFF)
+    var audioIsolationMode by mutableStateOf(AudioIsolationMode.OFF)
+    var autoHeadphoneImmersiveMode by mutableStateOf(true)
+    var accessibleVolumeBarEnabled by mutableStateOf(true)
+    var muteOtherAppsOnPlay by mutableStateOf(true)
+    var detectedHeadphoneName by mutableStateOf<String?>(null)
     var defaultEpisodeSort by mutableStateOf(EpisodeSortOrder.ASCENDING)
     var searchTimeoutSec by mutableStateOf(8)
     var hideSearchErrors by mutableStateOf(true)
@@ -397,6 +406,7 @@ class DesktopAppState(
     @OptIn(com.lagradost.cloudstream3.UnsafeSSL::class)
     fun initialize(platformContext: PlatformContext) {
         loadUiPreferences()
+        refreshDetectedHeadphones()
         DesktopNetworkInit.initialize(dnsProvider)
         streamProxy.start()
 
@@ -476,11 +486,18 @@ class DesktopAppState(
             } else {
                 skipSeconds = prefs.getInt("skip_sec", 10).coerceIn(5, 30)
             }
-            playerVolume = prefs.getInt("player_volume", 100).coerceIn(0, 150)
+            playerVolume = prefs.getInt("player_volume", 100).coerceIn(0, 200)
             playerSpeed = prefs.getString("player_speed", "1.0")?.toDoubleOrNull()?.coerceIn(0.25, 3.0) ?: 1.0
             playerSubScale = prefs.getString("player_sub_scale", "1.0")?.toDoubleOrNull()?.coerceIn(0.4, 2.5) ?: 1.0
             VideoScaleMode.entries.firstOrNull { it.name == prefs.getString("video_scale_mode", "FILL") }
                 ?.let { videoScaleMode = it }
+            AudioSurroundMode.entries.firstOrNull { it.name == prefs.getString("audio_surround_mode", AudioSurroundMode.OFF.name) }
+                ?.let { audioSurroundMode = it }
+            AudioIsolationMode.entries.firstOrNull { it.name == prefs.getString("audio_isolation_mode", AudioIsolationMode.OFF.name) }
+                ?.let { audioIsolationMode = it }
+            autoHeadphoneImmersiveMode = prefs.getBoolean("auto_headphone_immersive", true)
+            accessibleVolumeBarEnabled = prefs.getBoolean("accessible_volume_bar", true)
+            muteOtherAppsOnPlay = prefs.getBoolean("mute_other_apps_on_play", true)
             EpisodeSortOrder.entries.firstOrNull { it.name == prefs.getString("episode_sort_order", "ASCENDING") }
                 ?.let { defaultEpisodeSort = it }
             CatalogViewMode.entries.firstOrNull { it.name == prefs.getString("catalog_view_mode", "GRID") }
@@ -540,7 +557,7 @@ class DesktopAppState(
         speed: Double = playerSpeed,
         subScale: Double = playerSubScale,
     ) {
-        val clampedVol = volume.coerceIn(0, 150)
+        val clampedVol = volume.coerceIn(0, 200)
         val clampedSpeed = speed.coerceIn(0.25, 3.0)
         val clampedSub = subScale.coerceIn(0.4, 2.5)
         playerVolume = clampedVol
@@ -552,6 +569,46 @@ class DesktopAppState(
                 .putString("player_speed", "%.2f".format(java.util.Locale.US, clampedSpeed))
                 .putString("player_sub_scale", "%.2f".format(java.util.Locale.US, clampedSub))
                 .apply()
+        }
+    }
+
+    fun updateAudioAccessibilityPrefs(
+        surroundMode: AudioSurroundMode = audioSurroundMode,
+        isolationMode: AudioIsolationMode = audioIsolationMode,
+        autoHeadphoneImmersive: Boolean = autoHeadphoneImmersiveMode,
+        accessibleVolumeBar: Boolean = accessibleVolumeBarEnabled,
+        muteOtherApps: Boolean = muteOtherAppsOnPlay,
+        showFeedback: Boolean = false,
+    ) {
+        audioSurroundMode = surroundMode
+        audioIsolationMode = isolationMode
+        autoHeadphoneImmersiveMode = autoHeadphoneImmersive
+        accessibleVolumeBarEnabled = accessibleVolumeBar
+        muteOtherAppsOnPlay = muteOtherApps
+        runCatching {
+            prefs.edit()
+                .putString("audio_surround_mode", surroundMode.name)
+                .putString("audio_isolation_mode", isolationMode.name)
+                .putBoolean("auto_headphone_immersive", autoHeadphoneImmersive)
+                .putBoolean("accessible_volume_bar", accessibleVolumeBar)
+                .putBoolean("mute_other_apps_on_play", muteOtherApps)
+                .apply()
+        }
+        if (showFeedback) {
+            showToast("Audio: ${surroundMode.shortLabel} · ${isolationMode.shortLabel}")
+        }
+    }
+
+    fun refreshDetectedHeadphones(notifyIfChanged: Boolean = false) {
+        scope.launch(Dispatchers.IO) {
+            val detected = runCatching { WindowsAudioBridge.detectActiveHeadphones() }.getOrNull()
+            withContext(Dispatchers.Main) {
+                val prev = detectedHeadphoneName
+                detectedHeadphoneName = detected?.name
+                if (notifyIfChanged && detected != null && detected.name != prev) {
+                    showToast("Auriculares detectados: ${detected.name}")
+                }
+            }
         }
     }
 

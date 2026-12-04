@@ -63,6 +63,9 @@ data class PlayerUiState(
     val subScale: Double = 1.0,
     val subDelaySec: Double = 0.0,
     val scaleMode: VideoScaleMode = VideoScaleMode.FILL,
+    val surroundMode: AudioSurroundMode = AudioSurroundMode.OFF,
+    val isolationMode: AudioIsolationMode = AudioIsolationMode.OFF,
+    val audioFilterChain: String = "",
     val audioTracks: List<MpvTrackInfo> = emptyList(),
     val subtitleTracks: List<MpvTrackInfo> = emptyList(),
     val activeAudioId: Int? = null,
@@ -81,6 +84,8 @@ class MpvController(
     initialVolume: Int = 100,
     initialSpeed: Double = 1.0,
     initialSubScale: Double = 1.0,
+    initialSurroundMode: AudioSurroundMode = AudioSurroundMode.OFF,
+    initialIsolationMode: AudioIsolationMode = AudioIsolationMode.OFF,
 ) {
     private val mpvLock = Any()
     private var lib: MpvLibrary? = null
@@ -92,13 +97,19 @@ class MpvController(
     private var currentScaleMode: VideoScaleMode = initialScaleMode
 
     @Volatile
-    private var currentVolume: Int = initialVolume.coerceIn(0, 150)
+    private var currentVolume: Int = initialVolume.coerceIn(0, 200)
 
     @Volatile
     private var currentSpeed: Double = initialSpeed.coerceIn(0.25, 3.0)
 
     @Volatile
     private var currentSubScale: Double = initialSubScale.coerceIn(0.4, 2.5)
+
+    @Volatile
+    private var currentSurroundMode: AudioSurroundMode = initialSurroundMode
+
+    @Volatile
+    private var currentIsolationMode: AudioIsolationMode = initialIsolationMode
 
     @Volatile
     private var pendingResumeMs: Long = 0L
@@ -125,6 +136,13 @@ class MpvController(
             volume = currentVolume,
             speed = currentSpeed,
             subScale = currentSubScale,
+            surroundMode = currentSurroundMode,
+            isolationMode = currentIsolationMode,
+            audioFilterChain = AudioProfileEngine.buildMpvAudioFilterChain(
+                currentSurroundMode,
+                currentIsolationMode,
+                currentVolume,
+            ),
         )
     )
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -166,7 +184,16 @@ class MpvController(
         mpv.mpv_set_option_string(ptr, "sub-auto", "fuzzy")
         mpv.mpv_set_option_string(ptr, "hr-seek", "yes")
         mpv.mpv_set_option_string(ptr, "hr-seek-framedrop", "yes")
+        mpv.mpv_set_option_string(ptr, "volume-max", "200")
         mpv.mpv_set_option_string(ptr, "volume", currentVolume.toString())
+        val initialAf = AudioProfileEngine.buildMpvAudioFilterChain(
+            currentSurroundMode,
+            currentIsolationMode,
+            currentVolume,
+        )
+        if (initialAf.isNotBlank()) {
+            mpv.mpv_set_option_string(ptr, "af", initialAf)
+        }
         mpv.mpv_set_option_string(ptr, "speed", "%.2f".format(Locale.US, currentSpeed))
         mpv.mpv_set_option_string(ptr, "sub-scale", "%.2f".format(Locale.US, currentSubScale))
         mpv.mpv_set_option_string(ptr, "demuxer-lavf-o", "allowed_extensions=ALL")
@@ -186,7 +213,7 @@ class MpvController(
             lib = mpv
             handle = ptr
         }
-        _state.update { it.copy(isInitialized = true, errorMessage = null) }
+        _state.update { it.copy(isInitialized = true, errorMessage = null, audioFilterChain = initialAf) }
         startEventLoop()
     }
 
@@ -284,12 +311,62 @@ class MpvController(
     }
 
     fun setVolume(vol: Int) {
-        val clamped = vol.coerceIn(0, 150)
+        val prev = currentVolume
+        val clamped = vol.coerceIn(0, 200)
         currentVolume = clamped
+        val crossedLimiterThreshold = (prev <= 100) != (clamped <= 100)
+        val updatedChain = if (crossedLimiterThreshold) {
+            AudioProfileEngine.buildMpvAudioFilterChain(
+                currentSurroundMode,
+                currentIsolationMode,
+                clamped,
+            )
+        } else {
+            null
+        }
         withMpv { mpv, ptr ->
             mpv.mpv_set_property_string(ptr, "volume", clamped.toString())
-            _state.update { it.copy(volume = clamped) }
+            if (updatedChain != null) {
+                applyAudioFilterChainLocked(mpv, ptr, updatedChain)
+            }
         }
+        _state.update {
+            if (updatedChain != null) {
+                it.copy(volume = clamped, audioFilterChain = updatedChain)
+            } else {
+                it.copy(volume = clamped)
+            }
+        }
+    }
+
+    fun setSurroundMode(mode: AudioSurroundMode) {
+        currentSurroundMode = mode
+        applyAudioFilterChain()
+    }
+
+    fun setIsolationMode(mode: AudioIsolationMode) {
+        currentIsolationMode = mode
+        applyAudioFilterChain()
+    }
+
+    private fun applyAudioFilterChain() {
+        val surround = currentSurroundMode
+        val isolation = currentIsolationMode
+        val chain = AudioProfileEngine.buildMpvAudioFilterChain(surround, isolation, currentVolume)
+        withMpv { mpv, ptr ->
+            applyAudioFilterChainLocked(mpv, ptr, chain)
+        }
+        _state.update {
+            it.copy(
+                surroundMode = surround,
+                isolationMode = isolation,
+                audioFilterChain = chain,
+            )
+        }
+    }
+
+    private fun applyAudioFilterChainLocked(mpv: MpvLibrary, ptr: Pointer, chain: String) {
+        mpv.mpv_set_property_string(ptr, "af", chain)
     }
 
     fun toggleMute() {

@@ -637,11 +637,11 @@ class MpvAndProxyTest {
     fun `MpvController initializes volume speed and subScale with proper clamping and updates subtitle controls`() {
         val clampedHigh = MpvController(
             hardwareDecode = false,
-            initialVolume = 200,
+            initialVolume = 260,
             initialSpeed = 5.0,
             initialSubScale = 0.1,
         )
-        assertEquals(150, clampedHigh.state.value.volume)
+        assertEquals(200, clampedHigh.state.value.volume)
         assertEquals(3.0, clampedHigh.state.value.speed)
         assertEquals(0.4, clampedHigh.state.value.subScale)
 
@@ -657,9 +657,14 @@ class MpvAndProxyTest {
 
         try {
             clampedHigh.initialize(videoSurface = null, headlessNullVo = true)
-            assertEquals(150, clampedHigh.state.value.volume)
+            assertEquals(200, clampedHigh.state.value.volume)
             assertEquals(3.0, clampedHigh.state.value.speed)
             assertEquals(0.4, clampedHigh.state.value.subScale)
+
+            clampedHigh.setVolume(250)
+            assertEquals(200, clampedHigh.state.value.volume)
+            clampedHigh.setVolume(-10)
+            assertEquals(0, clampedHigh.state.value.volume)
 
             clampedHigh.setSubScale(1.75)
             assertEquals(1.75, clampedHigh.state.value.subScale)
@@ -674,6 +679,154 @@ class MpvAndProxyTest {
             assertEquals(-10.0, clampedHigh.state.value.subDelaySec)
         } finally {
             clampedHigh.dispose()
+        }
+    }
+
+    @Test
+    fun `AudioProfileEngine builds expected lavfi chains for surround isolation and boost limiter`() {
+        assertEquals(
+            "",
+            AudioProfileEngine.buildMpvAudioFilterChain(
+                surround = AudioSurroundMode.OFF,
+                isolation = AudioIsolationMode.OFF,
+                volumePercent = 100,
+            ),
+        )
+        assertEquals(
+            "lavfi=[alimiter=limit=0.95:attack=5:release=50]",
+            AudioProfileEngine.buildMpvAudioFilterChain(
+                surround = AudioSurroundMode.OFF,
+                isolation = AudioIsolationMode.OFF,
+                volumePercent = 101,
+            ),
+        )
+        assertEquals(
+            "lavfi=[extrastereo=m=1.45,equalizer=f=65:t=q:w=1.2:g=2.5,equalizer=f=8500:t=q:w=1.4:g=2.0]",
+            AudioProfileEngine.buildMpvAudioFilterChain(
+                surround = AudioSurroundMode.HEADPHONE_SURROUND,
+                isolation = AudioIsolationMode.OFF,
+                volumePercent = 100,
+            ),
+        )
+        assertEquals(
+            "lavfi=[extrastereo=m=1.75,aecho=0.85:0.88:22|35:0.18|0.10,equalizer=f=60:t=q:w=1.1:g=3.5,equalizer=f=3200:t=q:w=1.2:g=1.5]",
+            AudioProfileEngine.buildMpvAudioFilterChain(
+                surround = AudioSurroundMode.CINEMA_3D,
+                isolation = AudioIsolationMode.OFF,
+                volumePercent = 90,
+            ),
+        )
+        assertEquals(
+            "lavfi=[highpass=f=75,equalizer=f=2400:t=q:w=1.2:g=3.5,dynaudnorm=f=150:g=11:p=0.92:m=6,alimiter=limit=0.95:attack=5:release=50]",
+            AudioProfileEngine.buildMpvAudioFilterChain(
+                surround = AudioSurroundMode.OFF,
+                isolation = AudioIsolationMode.VOICE_FOCUS,
+                volumePercent = 100,
+            ),
+        )
+        assertEquals(
+            "lavfi=[highpass=f=90,equalizer=f=2500:t=q:w=1.1:g=4.5,dynaudnorm=f=120:g=9:p=0.95:m=8,alimiter=limit=0.95:attack=5:release=50]",
+            AudioProfileEngine.buildMpvAudioFilterChain(
+                surround = AudioSurroundMode.OFF,
+                isolation = AudioIsolationMode.MAX_ISOLATION,
+                volumePercent = 150,
+            ),
+        )
+        assertEquals(
+            "lavfi=[extrastereo=m=1.45,equalizer=f=65:t=q:w=1.2:g=2.5,equalizer=f=8500:t=q:w=1.4:g=2.0,highpass=f=75,equalizer=f=2400:t=q:w=1.2:g=3.5,dynaudnorm=f=150:g=11:p=0.92:m=6,alimiter=limit=0.95:attack=5:release=50]",
+            AudioProfileEngine.buildMpvAudioFilterChain(
+                surround = AudioSurroundMode.HEADPHONE_SURROUND,
+                isolation = AudioIsolationMode.VOICE_FOCUS,
+                volumePercent = 165,
+            ),
+        )
+    }
+
+    @Test
+    fun `MpvController applies volume boost up to 200 and live lavfi surround and isolation filters cleanly`(@TempDir tmp: File) {
+        val wavFile = File(tmp, "audio-filter-test.wav")
+        writeSyntheticWav(wavFile, durationSeconds = 5, sampleRate = 48000)
+
+        val logs = mutableListOf<String>()
+        val controller = MpvController(hardwareDecode = false)
+        controller.onLogMessage = { lvl, pfx, txt ->
+            synchronized(logs) { logs += "$lvl/$pfx: $txt" }
+        }
+        try {
+            controller.initialize(videoSurface = null, headlessNullVo = true)
+            assertTrue(controller.state.value.isInitialized)
+            assertEquals(AudioSurroundMode.OFF, controller.state.value.surroundMode)
+            assertEquals(AudioIsolationMode.OFF, controller.state.value.isolationMode)
+            assertEquals("", controller.state.value.audioFilterChain)
+
+            controller.setVolume(165)
+            assertEquals(165, controller.state.value.volume)
+            assertTrue(controller.state.value.audioFilterChain.contains("alimiter=limit=0.95:attack=5:release=50"))
+
+            controller.setSurroundMode(AudioSurroundMode.HEADPHONE_SURROUND)
+            controller.setIsolationMode(AudioIsolationMode.VOICE_FOCUS)
+            val expectedChain = AudioProfileEngine.buildMpvAudioFilterChain(
+                AudioSurroundMode.HEADPHONE_SURROUND,
+                AudioIsolationMode.VOICE_FOCUS,
+                165,
+            )
+            assertEquals(AudioSurroundMode.HEADPHONE_SURROUND, controller.state.value.surroundMode)
+            assertEquals(AudioIsolationMode.VOICE_FOCUS, controller.state.value.isolationMode)
+            assertEquals(expectedChain, controller.state.value.audioFilterChain)
+
+            controller.loadUrl(wavFile.absolutePath)
+            awaitCondition(timeoutMs = 6_000L, description = "headless MpvController plays wav with lavfi audio chain") {
+                val s = controller.state.value
+                s.errorMessage != null || (s.durationMs >= 4_000L && !s.isBuffering)
+            }
+            Thread.sleep(350L)
+
+            val activeState = controller.state.value
+            assertNull(activeState.errorMessage, "Expected no playback error with lavfi filters, logs=$logs")
+            assertEquals(165, activeState.volume)
+            assertEquals(expectedChain, activeState.audioFilterChain)
+
+            // Switching to CINEMA_3D + MAX_ISOLATION and then resetting everything to OFF + 90% must succeed cleanly
+            controller.setSurroundMode(AudioSurroundMode.CINEMA_3D)
+            controller.setIsolationMode(AudioIsolationMode.MAX_ISOLATION)
+            assertTrue(controller.state.value.audioFilterChain.contains("aecho="))
+            Thread.sleep(200L)
+
+            controller.setSurroundMode(AudioSurroundMode.OFF)
+            controller.setIsolationMode(AudioIsolationMode.OFF)
+            controller.setVolume(90)
+            assertEquals(90, controller.state.value.volume)
+            assertEquals("", controller.state.value.audioFilterChain)
+            Thread.sleep(250L)
+            assertNull(controller.state.value.errorMessage, "Expected no error after clearing lavfi chain, logs=$logs")
+        } finally {
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun `WindowsAudioBridge detectActiveHeadphones and CoreAudio isolation roundtrip run safely`() {
+        val detected = WindowsAudioBridge.detectActiveHeadphones()
+        println("WindowsAudioBridge detected headphones: $detected")
+        if (detected != null) {
+            assertTrue(detected.name.isNotBlank())
+            assertFalse(detected.name.startsWith("Port "))
+            assertTrue(detected.isHeadphoneOrBluetooth)
+        }
+        // Safe idempotent no-op when no sessions were isolated
+        WindowsAudioBridge.restoreAllApps()
+
+        val isWin = System.getProperty("os.name").orEmpty().contains("win", ignoreCase = true)
+        if (isWin) {
+            try {
+                // duckPercent = 100 preserves every session's current volume while verifying COM + JSON round-trip
+                assertTrue(WindowsAudioBridge.setOtherAppsIsolated(isolate = true, duckPercent = 100))
+                assertTrue(WindowsAudioBridge.setOtherAppsIsolated(isolate = false))
+            } finally {
+                WindowsAudioBridge.restoreAllApps()
+            }
+        } else {
+            assertFalse(WindowsAudioBridge.setOtherAppsIsolated(isolate = true, duckPercent = 8))
         }
     }
 

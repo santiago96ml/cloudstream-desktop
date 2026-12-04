@@ -533,4 +533,63 @@ object CloudStreamIcons {
             horizontalLineToRelative(2f); verticalLineToRelative(4f); close()
         }
     }
+
+    val Remove by lazy {
+        vec("Remove") {
+            moveTo(19f, 13f); horizontalLineTo(5f); verticalLineToRelative(-2f); horizontalLineToRelative(14f); verticalLineToRelative(2f); close()
+        }
+    }
+
+    val VolumeDown by lazy {
+        vec("VolumeDown") {
+            moveTo(18.5f, 12f); curveToRelative(0f, -1.77f, -1.02f, -3.29f, -2.5f, -4.03f)
+            verticalLineToRelative(8.05f); curveToRelative(1.48f, -0.73f, 2.5f, -2.25f, 2.5f, -4.02f); close()
+            moveTo(5f, 9f); verticalLineToRelative(6f); horizontalLineToRelative(4f); lineToRelative(5f, 5f)
+            verticalLineTo(4f); lineTo(9f, 9f); horizontalLineTo(5f); close()
+        }
+    }
+
+    val Headphones by lazy {
+        vec("Headphones") {
+            moveTo(12f, 3f); arcTo(9f, 9f, 0f, false, false, 3f, 12f)
+            verticalLineToRelative(7f); curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
+            horizontalLineToRelative(4f); verticalLineToRelative(-8f); horizontalLineTo(5f); verticalLineToRelative(-1f)
+            curveToRelative(0f, -3.87f, 3.13f, -7f, 7f, -7f); reflectiveCurveToRelative(7f, 3.13f, 7f, 7f)
+            verticalLineToRelative(1f); horizontalLineToRelative(-4f); verticalLineToRelative(8f)
+            horizontalLineToRelative(4f); curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f); verticalLineToRelative(-7f)
+            arcTo(9f, 9f, 0f, false, false, 12f, 3f); close()
+        }
+    }
+
+    val SurroundSound by lazy {
+        vec("SurroundSound") {
+            moveTo(20f, 4f); horizontalLineTo(4f); curveToRelative(-1.1f, 0f, -2f, 0.9f, -2f, 2f)
+            verticalLineToRelative(12f); curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f); horizontalLineToRelative(16f)
+            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f); verticalLineTo(6f); curveToRelative(0f, -1.1f, -0.9f, -2f, -2f, -2f); close()
+            moveTo(7.76f, 16.24f); lineToRelative(-1.41f, 1.41f)
+            curveTo(4.78f, 16.1f, 4f, 14.05f, 4f, 12f); curveToRelative(0f, -2.05f, 0.78f, -4.1f, 2.34f, -5.66f)
+            lineToRelative(1.41f, 1.41f); curveTo(6.59f, 8.93f, 6f, 10.46f, 6f, 12f)
+            reflectiveCurveToRelative(0.59f, 3.07f, 1.76f, 4.24f); close()
+            moveTo(12f, 16f); curveToRelative(-2.21f, 0f, -4f, -1.79f, -4f, -4f)
+            reflectiveCurveToRelative(1.79f, -4f, 4f, -4f); reflectiveCurveToRelative(4f, 1.79f, 4f, 4f)
+            reflectiveCurveToRelative(-1.79f, 4f, -4f, 4f); close()
+            moveTo(17.66f, 17.66f); lineToRelative(-1.41f, -1.41f)
+            curveTo(17.41f, 15.07f, 18f, 13.54f, 18f, 12f); reflectiveCurveToRelative(-0.59f, -3.07f, -1.76f, -4.24f)
+            lineToRelative(1.41f, -1.41f); curveTo(19.22f, 7.9f, 20f, 9.95f, 20f, 12f)
+            curveToRelative(0f, 2.05f, -0.78f, 4.1f, -2.34f, 5.66f); close()
+            moveTo(12f, 10f); curveToRelative(-1.1f, 0f, -2f, 0.9f, -2f, 2f)
+            reflectiveCurveToRelative(0.9f, 2f, 2f, 2f); reflectiveCurveToRelative(2f, -0.9f, 2f, -2f)
+            reflectiveCurveToRelative(-0.9f, -2f, -2f, -2f); close()
+        }
+    }
+
+    val GraphicEq by lazy {
+        vec("GraphicEq") {
+            moveTo(7f, 18f); horizontalLineToRelative(2f); verticalLineTo(6f); horizontalLineTo(7f); verticalLineToRelative(12f); close()
+            moveTo(11f, 22f); horizontalLineToRelative(2f); verticalLineTo(2f); horizontalLineToRelative(-2f); verticalLineToRelative(20f); close()
+            moveTo(3f, 14f); horizontalLineToRelative(2f); verticalLineToRelative(-4f); horizontalLineTo(3f); verticalLineToRelative(4f); close()
+            moveTo(15f, 18f); horizontalLineToRelative(2f); verticalLineTo(6f); horizontalLineToRelative(-2f); verticalLineToRelative(12f); close()
+            moveTo(19f, 10f); verticalLineToRelative(4f); horizontalLineToRelative(2f); verticalLineToRelative(-4f); horizontalLineToRelative(-2f); close()
+        }
+    }
 }
