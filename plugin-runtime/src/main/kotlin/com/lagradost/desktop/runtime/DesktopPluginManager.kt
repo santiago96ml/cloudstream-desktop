@@ -88,7 +88,7 @@ class DesktopPluginManager(
             records
                 .filter { it.enabled }
                 .mapNotNull { rec ->
-                    val f = File(rec.filePath)
+                    val f = resolvePluginFile(rec.filePath)
                     if (!f.isFile) {
                         Log.w(TAG, "Missing .cs3 file for ${rec.internalName}: ${rec.filePath}")
                         null
@@ -176,8 +176,9 @@ class DesktopPluginManager(
     suspend fun setPluginEnabled(internalName: String, enabled: Boolean) = withContext(Dispatchers.IO) {
         db.setPluginEnabled(internalName, enabled)
         val rec = db.getInstalledPlugins().firstOrNull { it.internalName == internalName }
-        if (enabled && rec != null && File(rec.filePath).isFile) {
-            runCatching { loadCs3File(internalName, File(rec.filePath)) }
+        val pluginFile = rec?.let { resolvePluginFile(it.filePath) }
+        if (enabled && pluginFile != null && pluginFile.isFile) {
+            runCatching { loadCs3File(internalName, pluginFile) }
                 .onFailure { Log.e(TAG, "Error enabling $internalName: ${it.message}", it) }
         } else {
             unloadPlugin(internalName)
@@ -190,7 +191,7 @@ class DesktopPluginManager(
         unloadPlugin(internalName)
         db.deleteInstalledPlugin(internalName)
         if (rec != null) {
-            runCatching { File(rec.filePath).delete() }
+            runCatching { resolvePluginFile(rec.filePath).delete() }
         }
         refreshSnapshots()
     }
@@ -284,4 +285,32 @@ class DesktopPluginManager(
 
     private fun sanitizeFilename(name: String): String =
         name.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64)
+}
+
+/**
+ * Resolves a stored plugin file path across portable relative paths, relocated
+ * `/plugins/cs3/` Windows/Unix absolute paths, and direct absolute paths.
+ */
+internal fun resolvePluginFile(storedPath: String, pluginsDir: File = DesktopPaths.pluginsDir): File {
+    val raw = storedPath.trim()
+    if (raw.isBlank()) return File(pluginsDir, "__missing__")
+
+    val direct = File(raw)
+    if (direct.isAbsolute && direct.isFile) return direct
+
+    val norm = raw.replace('\\', '/')
+    val marker = "/plugins/cs3/"
+    val markerIdx = norm.indexOf(marker)
+    if (markerIdx >= 0) {
+        val suffix = norm.substring(markerIdx + marker.length).trimStart('/')
+        if (suffix.isNotEmpty()) {
+            val relocated = File(pluginsDir, suffix)
+            if (relocated.isFile) return relocated
+        }
+    }
+
+    val relative = File(pluginsDir, norm.trimStart('/'))
+    if (relative.isFile) return relative
+
+    return if (direct.isAbsolute) direct else relative
 }
